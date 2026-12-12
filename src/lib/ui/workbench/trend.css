@@ -231,6 +231,11 @@
     sans-serif;
 }
 @container trend (max-width: 560px) {
+  .trend header {
+    height: auto;
+    min-height: 58px;
+    padding: 10px 0;
+  }
   .trend h2 {
     position: absolute;
     width: 1px;
@@ -241,7 +246,13 @@
   }
   .trend .controls {
     flex: 1;
+    flex-wrap: wrap;
     justify-content: space-between;
+    gap: 6px 8px;
+  }
+  .trend .controls .wb-segmented {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
   .trend .controls .wb-segmented button {
     padding: 0 7px;

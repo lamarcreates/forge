@@ -2,16 +2,21 @@ import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { BunServices } from '@effect/platform-bun';
 import { Effect, Result } from 'effect';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { RequestEvent } from '@sveltejs/kit';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import {
   readDefaultRange,
   readHiddenProjects,
   saveDefaultRange,
   saveHiddenProjects,
 } from '../../src/lib/client/dashboard-url';
+import { createDashboardHandle } from '../../src/lib/server/dashboard-handle';
 import { dashboardPasscode } from '../../src/lib/server/host/cloudflare';
+import { forgeNodeAdapter } from '../../src/lib/server/node-adapter';
+import { resolveConfiguredOrigin, resolveRequestOrigin } from '../../src/lib/server/origin';
 import { noLocalUsage } from '../../src/lib/server/rpc/hub';
 import { configDirectory } from '../../src/lib/server/rpc/identity';
 import { dataDirectory, makeRpcWebHandler } from '../../src/lib/server/rpc/server';
@@ -302,4 +307,235 @@ test('Forge CLI help exposes the forge root command', async () => {
   expect(code, stderr).toBe(0);
   expect(stdout).toContain('forge');
   expect(stdout).toContain('Forge fleet control');
+});
+
+test('self-hosted origin resolver honors ORIGIN, infers plain HTTP sockets, respects PROTOCOL_HEADER, and ignores spoofed headers', () => {
+  expect(resolveConfiguredOrigin(undefined)).toBeUndefined();
+  expect(resolveConfiguredOrigin('   ')).toBeUndefined();
+  expect(resolveConfiguredOrigin('http://127.0.0.1:18811/')).toBe('http://127.0.0.1:18811');
+  expect(resolveConfiguredOrigin('https://forge.example.com/')).toBe('https://forge.example.com');
+  expect(() => resolveConfiguredOrigin('not-a-url')).toThrow('Invalid ORIGIN');
+  expect(() => resolveConfiguredOrigin('ftp://forge.example.com')).toThrow('Invalid ORIGIN');
+
+  // Explicit runtime ORIGIN wins over incoming headers/socket.
+  expect(
+    resolveRequestOrigin(
+      { headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } },
+      { configuredOrigin: resolveConfiguredOrigin('http://127.0.0.1:18811') },
+    ),
+  ).toBe('http://127.0.0.1:18811');
+  expect(
+    resolveRequestOrigin(
+      { headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } },
+      { configuredOrigin: resolveConfiguredOrigin('https://forge.example.com') },
+    ),
+  ).toBe('https://forge.example.com');
+
+  // Direct plain HTTP socket without ORIGIN or PROTOCOL_HEADER resolves to http:// (not https://).
+  expect(resolveRequestOrigin({ headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } })).toBe(
+    'http://127.0.0.1:18811',
+  );
+  // Untrusted x-forwarded-proto header is ignored when PROTOCOL_HEADER is unset.
+  expect(
+    resolveRequestOrigin({
+      headers: { host: '127.0.0.1:18811', 'x-forwarded-proto': 'https' },
+      socket: { encrypted: false },
+    }),
+  ).toBe('http://127.0.0.1:18811');
+  // Encrypted TLS socket without ORIGIN or PROTOCOL_HEADER resolves to https://.
+  expect(resolveRequestOrigin({ headers: { host: 'forge.example.com' }, socket: { encrypted: true } })).toBe(
+    'https://forge.example.com',
+  );
+
+  // Trusted PROTOCOL_HEADER respects reverse-proxy HTTPS and falls back to plain HTTP when absent.
+  expect(
+    resolveRequestOrigin(
+      { headers: { host: 'forge.example.com', 'x-forwarded-proto': 'https' }, socket: { encrypted: false } },
+      { protocolHeader: 'x-forwarded-proto' },
+    ),
+  ).toBe('https://forge.example.com');
+  expect(
+    resolveRequestOrigin(
+      { headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } },
+      { protocolHeader: 'x-forwarded-proto' },
+    ),
+  ).toBe('http://127.0.0.1:18811');
+  expect(() =>
+    resolveRequestOrigin(
+      { headers: { host: 'forge.example.com', 'x-forwarded-proto': 'https:' }, socket: { encrypted: false } },
+      { protocolHeader: 'x-forwarded-proto' },
+    ),
+  ).toThrow('invalid because it includes');
+  expect(() =>
+    resolveRequestOrigin(
+      { headers: { host: 'forge.example.com', 'x-forwarded-proto': 'javascript' }, socket: { encrypted: false } },
+      { protocolHeader: 'x-forwarded-proto' },
+    ),
+  ).toThrow('unsupported protocol');
+  expect(() => resolveRequestOrigin({ headers: {} })).toThrow('Could not determine host');
+});
+
+test('forgeNodeAdapter injects ORIGIN and socket-aware origin resolution into @sveltejs/adapter-node', async () => {
+  const adapter = forgeNodeAdapter();
+  expect(typeof adapter.vite).toBe('function');
+  const viteCfg = typeof adapter.vite === 'function' ? adapter.vite({ config: {} as never }) : (adapter.vite ?? {});
+  const postPlugins = Array.isArray(viteCfg.plugins) ? viteCfg.plugins : (viteCfg.plugins?.post ?? []);
+  const plugin = postPlugins.find((p) => p.name === 'forge-adapter-node-origin');
+  expect(plugin).toBeDefined();
+  const transform = typeof plugin?.transform === 'function' ? plugin.transform : plugin?.transform?.handler;
+  expect(typeof transform).toBe('function');
+
+  const envPath = resolve('node_modules/@sveltejs/adapter-node/src/env.js');
+  const handlerPath = resolve('node_modules/@sveltejs/adapter-node/src/handler.js');
+  const envResult = await transform?.call({} as never, await readFile(envPath, 'utf8'), envPath);
+  const envCode = typeof envResult === 'string' ? envResult : envResult?.code;
+  expect(envCode).toContain("'ORIGIN'");
+
+  const handlerResult = await transform?.call({} as never, await readFile(handlerPath, 'utf8'), handlerPath);
+  const handlerCode = typeof handlerResult === 'string' ? handlerResult : handlerResult?.code;
+  expect(handlerCode).toContain('__forgeResolveConfiguredOrigin');
+  expect(handlerCode).toContain('__forgeResolveRequestOrigin(req');
+});
+
+test('dashboard handle sets private, no-store on unauth 303 redirects and enforces origin checks for HTTP vs HTTPS', async () => {
+  const passcode = 'forge-test-passcode-1234567890';
+  const handle = createDashboardHandle(() => passcode);
+
+  const runHandle = async (options: {
+    url: string;
+    routeId: string;
+    method?: string;
+    originHeader?: string;
+    cookie?: string;
+  }) => {
+    const headers = new Headers();
+    if (options.originHeader !== undefined) headers.set('origin', options.originHeader);
+    const request = new Request(options.url, { method: options.method ?? 'GET', headers });
+    const event = {
+      request,
+      url: new URL(options.url),
+      route: { id: options.routeId },
+      locals: { passcodeEnabled: false, dashboardAuthenticated: false },
+      cookies: { get: () => options.cookie },
+      setHeaders: () => {},
+    } as unknown as RequestEvent;
+    let resolvedProtocol: string | null = null;
+    const response = await handle({
+      event,
+      resolve: async (ev) => {
+        resolvedProtocol = ev.url.protocol;
+        return new Response('ok', { status: 200 });
+      },
+    });
+    return { response, resolvedProtocol };
+  };
+
+  // Unauthenticated UI GET redirects 303 with private, no-store.
+  const unauthRoot = await runHandle({ url: 'http://127.0.0.1:18811/tokens?range=7d', routeId: '/tokens' });
+  expect(unauthRoot.response.status).toBe(303);
+  expect(unauthRoot.response.headers.get('location')).toBe('/login?next=%2Ftokens%3Frange%3D7d');
+  expect(unauthRoot.response.headers.get('cache-control')).toBe('private, no-store');
+
+  // Unauthenticated API GET returns 401 with private, no-store.
+  const unauthApi = await runHandle({ url: 'http://127.0.0.1:18811/api/machines', routeId: '/api/machines' });
+  expect(unauthApi.response.status).toBe(401);
+  expect(unauthApi.response.headers.get('cache-control')).toBe('private, no-store');
+
+  // Short passcode fails closed 503 with private, no-store.
+  const shortHandle = createDashboardHandle(() => 'short');
+  const shortRes = await shortHandle({
+    event: {
+      request: new Request('http://127.0.0.1:18811/'),
+      url: new URL('http://127.0.0.1:18811/'),
+      route: { id: '/' },
+      locals: { passcodeEnabled: false, dashboardAuthenticated: false },
+      cookies: { get: () => undefined },
+      setHeaders: () => {},
+    } as unknown as RequestEvent,
+    resolve: async () => new Response('ok'),
+  });
+  expect(shortRes.status).toBe(503);
+  expect(shortRes.headers.get('cache-control')).toBe('private, no-store');
+
+  // Plain HTTP resolved origin allows same-origin POST /login & /logout and yields secure=false (http:).
+  const httpOrigin = resolveRequestOrigin({ headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } });
+  const httpLogin = await runHandle({
+    url: `${httpOrigin}/login`,
+    routeId: '/login',
+    method: 'POST',
+    originHeader: 'http://127.0.0.1:18811',
+  });
+  expect(httpLogin.response.status).toBe(200);
+  expect(httpLogin.resolvedProtocol === 'https:').toBe(false);
+
+  const httpLogout = await runHandle({
+    url: `${httpOrigin}/logout`,
+    routeId: '/logout',
+    method: 'POST',
+    originHeader: 'http://127.0.0.1:18811',
+  });
+  expect(httpLogout.response.status).toBe(200);
+
+  // Cross-origin and missing-origin POST /login & /logout are rejected 403 with private, no-store.
+  const crossOrigin = await runHandle({
+    url: `${httpOrigin}/login`,
+    routeId: '/login',
+    method: 'POST',
+    originHeader: 'https://evil.example',
+  });
+  expect(crossOrigin.response.status).toBe(403);
+  expect(crossOrigin.response.headers.get('cache-control')).toBe('private, no-store');
+
+  const missingOrigin = await runHandle({
+    url: `${httpOrigin}/login`,
+    routeId: '/login',
+    method: 'POST',
+  });
+  expect(missingOrigin.response.status).toBe(403);
+  expect(missingOrigin.response.headers.get('cache-control')).toBe('private, no-store');
+
+  // HTTPS resolved origin allows same-origin HTTPS POST /login, yields secure=true (https:), and rejects http:// origin.
+  const httpsOrigin = resolveRequestOrigin(
+    { headers: { host: '127.0.0.1:18811' }, socket: { encrypted: false } },
+    { configuredOrigin: resolveConfiguredOrigin('https://forge.example.com') },
+  );
+  const httpsLogin = await runHandle({
+    url: `${httpsOrigin}/login`,
+    routeId: '/login',
+    method: 'POST',
+    originHeader: 'https://forge.example.com',
+  });
+  expect(httpsLogin.response.status).toBe(200);
+  expect(httpsLogin.resolvedProtocol === 'https:').toBe(true);
+
+  const schemeMismatch = await runHandle({
+    url: `${httpsOrigin}/login`,
+    routeId: '/login',
+    method: 'POST',
+    originHeader: 'http://forge.example.com',
+  });
+  expect(schemeMismatch.response.status).toBe(403);
+});
+
+test('app.html inline theme bootstrap defaults corrupted localStorage values to dark', async () => {
+  const html = await readFile(resolve('src/app.html'), 'utf8');
+  const match = html.match(/<script>([\s\S]*?)<\/script>/);
+  expect(match).not.toBeNull();
+  const script = match?.[1] ?? '';
+
+  const runBootstrap = (stored: string | null, prefersDark: boolean) => {
+    const documentElement = { dataset: {} as Record<string, string>, style: {} as Record<string, string> };
+    runInNewContext(script, {
+      localStorage: { getItem: (k: string) => (k === 'forge-theme' ? stored : null) },
+      matchMedia: () => ({ matches: prefersDark }),
+      document: { documentElement },
+    });
+    return documentElement.dataset.theme;
+  };
+
+  expect(runBootstrap(null, false)).toBe('dark');
+  expect(runBootstrap('corrupted-theme', false)).toBe('dark');
+  expect(runBootstrap('light', true)).toBe('light');
+  expect(runBootstrap('system', false)).toBe('light');
+  expect(runBootstrap('system', true)).toBe('dark');
 });
