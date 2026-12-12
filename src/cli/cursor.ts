@@ -63,7 +63,7 @@ const readKey = Effect.gen(function* () {
   const path = join(configDirectory(), keyName);
   if (!(yield* fs.exists(path)))
     return yield* Effect.fail(
-      new CliFailure({ message: 'Run token-tracker cursor connect first, or set CURSOR_API_KEY for this invocation.' }),
+      new CliFailure({ message: 'Run forge cursor connect first, or set CURSOR_API_KEY for this invocation.' }),
     );
   const text = yield* fs.readFileString(path);
   // Do not let a schema error echo malformed credential file contents.

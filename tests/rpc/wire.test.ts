@@ -563,6 +563,7 @@ test('pricing writes require a same-origin dashboard request or pairing secret',
     expect(browser.setPricingRule(rule)).rejects.toThrow('Pricing changes require');
     expect((await browser.getPricing()).info.rules).toEqual([]);
     expect((await rawWrite({ origin: 'http://other-host.example' })).status).toBe(403);
+    expect(await (await rawWrite({ 'x-forge-pricing-access': 'spoofed' })).text()).toContain('Unauthorized');
     expect(await (await rawWrite({ 'x-token-tracker-pricing-access': 'spoofed' })).text()).toContain('Unauthorized');
     const allowed = await rawWrite({ origin: publicOrigin });
     expect(allowed.status).toBe(200);

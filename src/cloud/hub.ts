@@ -8,9 +8,9 @@ import { SqlClient } from 'effect/sql';
 import { makeHubWebHandler, sqlHubServices } from '../lib/server/rpc/hub';
 
 // Bound to the Hub Worker as a secret at deploy time; never stored in the repo.
-const pairingSecret = Config.schema(
-  Schema.Redacted(Schema.String.check(Schema.isMinLength(16))),
-  'TOKEN_TRACKER_PAIRING_SECRET',
+const pairingSecretSchema = Schema.Redacted(Schema.String.check(Schema.isMinLength(16)));
+const pairingSecret = Config.schema(pairingSecretSchema, 'FORGE_PAIRING_SECRET').pipe(
+  Config.orElse(() => Config.schema(pairingSecretSchema, 'TOKEN_TRACKER_PAIRING_SECRET')),
 );
 
 // Durable Object storage transactions hold the input gate, which can also

@@ -7,7 +7,7 @@ export { makeDashboardClient } from './dashboard-rpc';
 
 // The CLI's Effect layer shares the browser's wire protocol. The runtime owns the RPC
 // scope; disposing it interrupts requests and releases transport resources.
-export class UsageClient extends Context.Service<UsageClient>()('token-tracker/UsageClient', {
+export class UsageClient extends Context.Service<UsageClient>()('forge/UsageClient', {
   make: RpcClient.make(UsageRpc),
 }) {}
 

@@ -126,9 +126,7 @@ export const commitRetractedBatches = <E, R, E2, R2, E3, R3>(
 const syncOnceProgram = Effect.fn('cli.syncOnce')(function* (quiet: boolean) {
   const connection = yield* readConnection();
   if (!connection)
-    return yield* Effect.fail(
-      new CliFailure({ message: 'No remote configured. Run token-tracker connect <url> first.' }),
-    );
+    return yield* Effect.fail(new CliFailure({ message: 'No remote configured. Run forge connect <url> first.' }));
   yield* syncLock;
   const synchronized = yield* Effect.gen(function* () {
     const client = yield* UsageClient;

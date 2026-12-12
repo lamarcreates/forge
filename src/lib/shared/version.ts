@@ -2,6 +2,7 @@ import { version } from '../../../package.json';
 
 // `scripts/build-cli.ts` defines this as the short git commit of a compiled
 // collector. Source runs and the hub bundle leave it undefined.
+declare const FORGE_BUILD: string | undefined;
 declare const TOKEN_TRACKER_BUILD: string | undefined;
 
 export const releaseVersion = version;
@@ -15,5 +16,9 @@ export const formatCollectorVersion = (release: string, build?: string) => {
 
 export const collectorVersion = formatCollectorVersion(
   releaseVersion,
-  typeof TOKEN_TRACKER_BUILD === 'string' ? TOKEN_TRACKER_BUILD : undefined,
+  typeof FORGE_BUILD === 'string'
+    ? FORGE_BUILD
+    : typeof TOKEN_TRACKER_BUILD === 'string'
+      ? TOKEN_TRACKER_BUILD
+      : undefined,
 );

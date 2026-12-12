@@ -193,8 +193,8 @@ const DataPageBase = Html.component({
               ),
           h.p.children(
             'For account usage, export a personal unified usage CSV and run ',
-            h.code('token-tracker cursor import report.csv'),
-            ' on one tracker machine. Import newer exports there to update totals. Overlapping billing items count once.',
+            h.code('forge cursor import report.csv'),
+            ' on one Forge machine. Import newer exports there to update totals. Overlapping billing items count once.',
           ),
           h.p.children(
             'For per-agent history instead, create a user key on ',
@@ -206,9 +206,9 @@ const DataPageBase = Html.component({
               })
               .children('Cursor’s API keys page'),
             ', then run ',
-            h.code('token-tracker cursor connect'),
+            h.code('forge cursor connect'),
             '. Refresh with ',
-            h.code('token-tracker cursor sync'),
+            h.code('forge cursor sync'),
             ' or add ',
             h.code('--watch'),
             '. Agent counters can miss account usage. Switching sources preserves both histories but displays only the active one.',

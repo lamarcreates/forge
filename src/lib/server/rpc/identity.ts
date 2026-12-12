@@ -12,11 +12,12 @@ export const configDirectory = (
   env: NodeJS.ProcessEnv = process.env,
   home = homedir(),
 ) => {
+  if (env.FORGE_CONFIG_DIR !== undefined) return env.FORGE_CONFIG_DIR;
   if (env.TOKEN_TRACKER_CONFIG_DIR !== undefined) return env.TOKEN_TRACKER_CONFIG_DIR;
   const path = platform === 'win32' ? win32 : posix;
   if (platform === 'win32' && env.XDG_CONFIG_HOME === undefined)
-    return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'token-tracker');
-  return path.join(env.XDG_CONFIG_HOME ?? path.join(home, '.config'), 'token-tracker');
+    return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'forge');
+  return path.join(env.XDG_CONFIG_HOME ?? path.join(home, '.config'), 'forge');
 };
 
 export const getLocalDeviceId = Effect.fn('identity.getLocalDeviceId')(function* () {

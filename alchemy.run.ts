@@ -8,17 +8,18 @@ import Hub from './src/cloud/hub.ts';
 export const Dashboard = Cloudflare.Website.SvelteKit(
   'Dashboard',
   Effect.gen(function* () {
-    const passcode = yield* Config.Redacted('TOKEN_TRACKER_DASHBOARD_PASSCODE').pipe(
+    const passcode = yield* Config.Redacted('FORGE_DASHBOARD_PASSCODE').pipe(
+      Config.orElse(() => Config.Redacted('TOKEN_TRACKER_DASHBOARD_PASSCODE')),
       Effect.filterOrFail(
         (secret) => Redacted.value(secret).length >= 16 && Redacted.value(secret).length <= 1024,
-        () => new Error('TOKEN_TRACKER_DASHBOARD_PASSCODE must be between 16 and 1024 characters.'),
+        () => new Error('FORGE_DASHBOARD_PASSCODE must be between 16 and 1024 characters.'),
       ),
       Effect.orDie,
     );
     return {
       env: {
         HUB: Hub,
-        TOKEN_TRACKER_DASHBOARD_PASSCODE: passcode,
+        FORGE_DASHBOARD_PASSCODE: passcode,
         LOGIN_RATE_LIMITER: Cloudflare.RateLimit('LoginAttempts', {
           namespaceId: 1008,
           simple: { limit: 5, period: 60 },
@@ -33,7 +34,7 @@ export const Dashboard = Cloudflare.Website.SvelteKit(
 );
 
 export default Alchemy.Stack(
-  'TokenTracker',
+  'Forge',
   {
     providers: Cloudflare.providers(),
     // Deploys share state through the account's Cloudflare state store.

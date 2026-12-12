@@ -42,6 +42,7 @@ test('Cursor connect, correction, failed refresh and disconnect preserve private
         {
           env: {
             ...process.env,
+            FORGE_CONFIG_DIR: undefined,
             TOKEN_TRACKER_CONFIG_DIR: config,
             CURSOR_API_KEY: useEnv ? fixtureKey : undefined,
             FIXTURE_KEY: fixtureKey,

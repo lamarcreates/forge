@@ -61,7 +61,8 @@ export const usageSourceRoots = Effect.fn('usage.sourceRoots')(function* (option
   if (antigravityDirs === undefined && !process.env.ANTIGRAVITY_HOME?.trim()) {
     const geminiRoot = path.join(home, '.gemini');
     const candidates: string[] = [path.join(geminiRoot, 'antigravity'), path.join(geminiRoot, 'antigravity-cli')];
-    const configuredT3 = options.t3DataDirectory ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
+    const configuredT3 =
+      options.t3DataDirectory ?? process.env.FORGE_T3_DATA_DIR ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
     const t3Root = configuredT3?.trim() || path.join(home, '.t3', 'userdata');
     const t3ProvidersRoot = path.join(expandPath(t3Root), 'providers', 'antigravity');
     const t3ProvidersInfo = yield* Effect.result(fs.stat(t3ProvidersRoot));

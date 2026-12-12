@@ -11,7 +11,9 @@ import type { PricingSettings } from '../../src/lib/shared/rpc';
 import { UsageViewCache } from '../../src/lib/ui/queries/usage';
 import { DashboardRpc, RpcError, type DashboardRpcShape } from '../../src/lib/ui/services/dashboard-rpc';
 import { DataPage } from '../../src/lib/ui/settings/DataPage';
+import { GeneralPage } from '../../src/lib/ui/settings/GeneralPage';
 import { PricingEditor, PricingSavesService } from '../../src/lib/ui/settings/PricingEditor';
+import { SettingsNav } from '../../src/lib/ui/settings/SettingsChrome';
 import { makeLabeler } from '../../src/lib/ui/workbench/shared';
 import {
   makeWorkbenchServicesLayer,
@@ -710,6 +712,21 @@ test('WorkbenchPage hover+focus deduplicates page prefetch and bucket reconcilia
       yield* TestHost.settle;
       expect(page2Starts).toBe(1);
       expect(page2V2Starts).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
+
+test('SettingsNav marks active settings route and GeneralPage renders theme, range, and sign-out controls', async () => {
+  const layer = Layer.mergeAll(TestHost.layer(), TestHtmlHost.layer(), AtomRegistry.layer);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const nav = yield* HtmlPlay.make(SettingsNav, { currentPath: '/settings/pricing' });
+      yield* nav.expect(HtmlLocator.role('link', { name: 'Pricing' })).toHaveAttribute('aria-current', 'page');
+      yield* nav.expect(HtmlLocator.role('link', { name: 'General' })).toHaveAttribute('aria-current', false);
+
+      const general = yield* HtmlPlay.make(GeneralPage, { passcodeEnabled: true });
+      yield* general.expect(HtmlLocator.role('button', { name: 'Dark' })).toExist();
+      yield* general.expect(HtmlLocator.role('button', { name: 'Sign out' })).toExist();
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 });

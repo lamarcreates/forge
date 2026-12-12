@@ -53,19 +53,21 @@ export const scheduledEnvironment = (
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ) => [
-  { name: 'TOKEN_TRACKER_CONFIG_DIR', value: directory },
+  { name: 'FORGE_CONFIG_DIR', value: directory },
   ...[
     // Bun resolves the Windows home directory from USERPROFILE.
     platform === 'win32' ? 'USERPROFILE' : 'HOME',
     'XDG_CONFIG_HOME',
     'XDG_DATA_HOME',
+    'FORGE_DATA_DIR',
+    'FORGE_T3_DATA_DIR',
     'TOKEN_TRACKER_DATA_DIR',
     'TOKEN_TRACKER_T3_DATA_DIR',
     ...sourceOverrides,
   ].flatMap((name) => {
     const raw = env[name];
     if (!raw) return [];
-    const value = name === 'TOKEN_TRACKER_T3_DATA_DIR' ? raw.trim() : raw;
+    const value = name === 'FORGE_T3_DATA_DIR' || name === 'TOKEN_TRACKER_T3_DATA_DIR' ? raw.trim() : raw;
     if (!value) return [];
     const resolved = sourceOverrides.includes(name)
       ? value
@@ -82,7 +84,7 @@ export const scheduledEnvironment = (
 export const systemdUnits = (command: readonly string[], directory: string, minutes: number) => ({
   service: [
     '[Unit]',
-    'Description=Token Tracker usage sync',
+    'Description=Forge usage sync',
     '',
     '[Service]',
     'Type=oneshot',
@@ -93,13 +95,13 @@ export const systemdUnits = (command: readonly string[], directory: string, minu
   ].join('\n'),
   timer: [
     '[Unit]',
-    'Description=Sync Token Tracker usage periodically',
+    'Description=Sync Forge usage periodically',
     '',
     '[Timer]',
     'OnActiveSec=1min',
     `OnUnitActiveSec=${minutes}min`,
     'Persistent=true',
-    'Unit=token-tracker-sync.service',
+    'Unit=forge-sync.service',
     '',
     '[Install]',
     'WantedBy=timers.target',
@@ -109,7 +111,7 @@ export const systemdUnits = (command: readonly string[], directory: string, minu
 
 export const launchdPlist = (command: readonly string[], directory: string, minutes: number) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n` +
-  `<plist version="1.0"><dict>\n<key>Label</key><string>sh.davis.token-tracker.sync</string>\n` +
+  `<plist version="1.0"><dict>\n<key>Label</key><string>com.lamarcreates.forge.sync</string>\n` +
   `<key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array>\n` +
   `<key>ProgramArguments</key><array>${[...command, 'sync', '--quiet'].map((value) => `<string>${xml(value)}</string>`).join('')}</array>\n` +
   `<key>EnvironmentVariables</key><dict>${scheduledEnvironment(directory)
@@ -122,7 +124,7 @@ export const launchdPlist = (command: readonly string[], directory: string, minu
 // cmd.exe expands `%` even inside quotes. Windows paths cannot contain quotes
 // or line breaks, so dropping them keeps each value one literal token.
 const cmdText = (value: string) => value.replaceAll(/["\r\n]/g, '').replaceAll('%', '%%');
-export const schtasksName = 'Token Tracker Sync';
+export const schtasksName = 'Forge Sync';
 // Task Scheduler cannot set environment variables. This wrapper sets them,
 // then runs one quiet sync with output appended to sync.log like launchd.
 export const schtasksScript = (command: readonly string[], directory: string, env: NodeJS.ProcessEnv = process.env) =>
@@ -143,7 +145,7 @@ export const schtasksXml = (script: string, minutes: number, startBoundary: stri
   [
     '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
-    '  <RegistrationInfo><Description>Token Tracker usage sync</Description></RegistrationInfo>',
+    '  <RegistrationInfo><Description>Forge usage sync</Description></RegistrationInfo>',
     '  <Triggers>',
     '    <TimeTrigger>',
     `      <Repetition><Interval>${repetitionInterval(minutes)}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>`,
@@ -210,7 +212,7 @@ export const installSchedule = Effect.fn('cli.installSchedule')(function* (minut
     // npx caches can be evicted. The scheduled job owns a durable copy instead
     // of pointing at the transient npm package extraction directory.
     const binaryDirectory = join(directory, 'bin');
-    const destination = join(binaryDirectory, process.platform === 'win32' ? 'token-tracker.exe' : 'token-tracker');
+    const destination = join(binaryDirectory, process.platform === 'win32' ? 'forge.exe' : 'forge');
     yield* fs.makeDirectory(binaryDirectory, { recursive: true, mode: 0o700 });
     const running =
       process.platform === 'win32'
@@ -228,15 +230,15 @@ export const installSchedule = Effect.fn('cli.installSchedule')(function* (minut
     const units = systemdUnits(command, directory, minutes);
     const unitDirectory = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd', 'user');
     yield* fs.makeDirectory(unitDirectory, { recursive: true });
-    yield* fs.writeFileString(join(unitDirectory, 'token-tracker-sync.service'), units.service, { mode: 0o600 });
-    yield* fs.writeFileString(join(unitDirectory, 'token-tracker-sync.timer'), units.timer, { mode: 0o600 });
+    yield* fs.writeFileString(join(unitDirectory, 'forge-sync.service'), units.service, { mode: 0o600 });
+    yield* fs.writeFileString(join(unitDirectory, 'forge-sync.timer'), units.timer, { mode: 0o600 });
     yield* run(['systemctl', '--user', 'daemon-reload']);
-    yield* run(['systemctl', '--user', 'enable', '--now', 'token-tracker-sync.timer']);
+    yield* run(['systemctl', '--user', 'enable', '--now', 'forge-sync.timer']);
     return 'systemd' as const;
   }
   if (process.platform === 'darwin') {
     const agents = join(homedir(), 'Library', 'LaunchAgents');
-    const plist = join(agents, 'sh.davis.token-tracker.sync.plist');
+    const plist = join(agents, 'com.lamarcreates.forge.sync.plist');
     const [guiDomain, userDomain] = launchdDomains();
     const domain = yield* run(['launchctl', 'print', guiDomain]).pipe(
       Effect.as(guiDomain),
@@ -267,13 +269,13 @@ export const installSchedule = Effect.fn('cli.installSchedule')(function* (minut
 export const removeSchedule = Effect.fn('cli.removeSchedule')(function* (scheduler: Connection['scheduler']) {
   const fs = yield* FileSystem.FileSystem;
   if (scheduler === 'systemd') {
-    yield* run(['systemctl', '--user', 'disable', '--now', 'token-tracker-sync.timer']);
+    yield* run(['systemctl', '--user', 'disable', '--now', 'forge-sync.timer']);
     const directory = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd', 'user');
-    yield* fs.remove(join(directory, 'token-tracker-sync.timer'), { force: true });
-    yield* fs.remove(join(directory, 'token-tracker-sync.service'), { force: true });
+    yield* fs.remove(join(directory, 'forge-sync.timer'), { force: true });
+    yield* fs.remove(join(directory, 'forge-sync.service'), { force: true });
     yield* run(['systemctl', '--user', 'daemon-reload']);
   } else if (scheduler === 'launchd') {
-    const plist = join(homedir(), 'Library', 'LaunchAgents', 'sh.davis.token-tracker.sync.plist');
+    const plist = join(homedir(), 'Library', 'LaunchAgents', 'com.lamarcreates.forge.sync.plist');
     for (const domain of launchdDomains()) {
       yield* run(['launchctl', 'bootout', domain, plist]).pipe(Effect.catch(() => Effect.void));
     }

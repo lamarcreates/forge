@@ -5,7 +5,7 @@ import { dashboardPasscode, startHub } from '#hub';
 import { sessionCookie, validSession } from '#lib/server/auth';
 
 export const init: ServerInit = () =>
-  startHub().catch((error: unknown) => console.error('Could not start the token tracker hub:', error));
+  startHub().catch((error: unknown) => console.error('Could not start the Forge hub:', error));
 
 export const handle: Handle = async ({ event, resolve }) => {
   const passcode = dashboardPasscode(event);

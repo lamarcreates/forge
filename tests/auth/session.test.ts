@@ -3,6 +3,7 @@ import {
   createSession,
   loginDestination,
   matchesPasscode,
+  sessionCookie,
   sessionMaxAge,
   validSession,
 } from '../../src/lib/server/auth';
@@ -11,6 +12,7 @@ const passcode = 'test-only-dashboard-passcode';
 const now = Date.parse('2026-10-10T12:00:00Z');
 
 test('dashboard sessions reject tampering, expiry, and passcode rotation', async () => {
+  expect(sessionCookie).toBe('forge-session');
   const cookie = await createSession(passcode, now);
   expect(await validSession(cookie, passcode, now)).toBe(true);
   expect(cookie).not.toContain(passcode);
@@ -29,6 +31,10 @@ test('passcodes are exact and redirects stay on the dashboard', async () => {
   expect(await matchesPasscode(passcode.toUpperCase(), passcode)).toBe(false);
   expect(await matchesPasscode('', passcode)).toBe(false);
   expect(loginDestination('/?range=7d&devices=laptop')).toBe('/?range=7d&devices=laptop');
+  expect(loginDestination('/tokens?range=7d&split=models')).toBe('/tokens?range=7d&split=models');
+  expect(loginDestination('/activity?status=running')).toBe('/activity?status=running');
+  expect(loginDestination('/queue')).toBe('/queue');
+  expect(loginDestination('/storage')).toBe('/storage');
   for (const destination of [
     null,
     'https://evil.test',

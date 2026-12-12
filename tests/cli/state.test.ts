@@ -32,7 +32,9 @@ const empty: Checkpoint = {
 
 test('checkpoint restart merges acknowledged deltas, ignores foreign/incomplete records, and atomically compacts', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'token-tracker-checkpoint-journal-'));
+  const previousForge = process.env.FORGE_CONFIG_DIR;
   const previous = process.env.TOKEN_TRACKER_CONFIG_DIR;
+  delete process.env.FORGE_CONFIG_DIR;
   process.env.TOKEN_TRACKER_CONFIG_DIR = directory;
   const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
     Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
@@ -69,6 +71,8 @@ test('checkpoint restart merges acknowledged deltas, ignores foreign/incomplete 
     const snapshot = JSON.parse(await readFile(join(directory, 'checkpoint.json'), 'utf8'));
     expect(snapshot.eventDigests).toEqual(recovered.eventDigests);
   } finally {
+    if (previousForge === undefined) delete process.env.FORGE_CONFIG_DIR;
+    else process.env.FORGE_CONFIG_DIR = previousForge;
     if (previous === undefined) delete process.env.TOKEN_TRACKER_CONFIG_DIR;
     else process.env.TOKEN_TRACKER_CONFIG_DIR = previous;
     await rm(directory, { recursive: true, force: true });
@@ -78,13 +82,19 @@ test('checkpoint restart merges acknowledged deltas, ignores foreign/incomplete 
 test('client configuration defaults to roaming AppData on Windows unless explicitly configured', () => {
   const home = 'C:\\Users\\Ada';
   const appData = 'C:\\Users\\Ada\\AppData\\Roaming';
-  expect(configDirectory('win32', { APPDATA: appData }, home)).toBe(`${appData}\\token-tracker`);
-  expect(configDirectory('win32', {}, home)).toBe(`${appData}\\token-tracker`);
-  expect(configDirectory('win32', { APPDATA: appData, XDG_CONFIG_HOME: 'D:\\config' }, home)).toBe(
-    'D:\\config\\token-tracker',
-  );
+  expect(configDirectory('win32', { APPDATA: appData }, home)).toBe(`${appData}\\forge`);
+  expect(configDirectory('win32', {}, home)).toBe(`${appData}\\forge`);
+  expect(configDirectory('win32', { APPDATA: appData, XDG_CONFIG_HOME: 'D:\\config' }, home)).toBe('D:\\config\\forge');
   expect(configDirectory('win32', { APPDATA: appData, TOKEN_TRACKER_CONFIG_DIR: 'D:\\tracker' }, home)).toBe(
     'D:\\tracker',
   );
-  expect(configDirectory('linux', { APPDATA: appData }, '/home/ada')).toBe('/home/ada/.config/token-tracker');
+  expect(configDirectory('win32', { APPDATA: appData, FORGE_CONFIG_DIR: 'D:\\forge-cfg' }, home)).toBe('D:\\forge-cfg');
+  expect(
+    configDirectory(
+      'win32',
+      { APPDATA: appData, FORGE_CONFIG_DIR: 'D:\\forge-cfg', TOKEN_TRACKER_CONFIG_DIR: 'D:\\tracker' },
+      home,
+    ),
+  ).toBe('D:\\forge-cfg');
+  expect(configDirectory('linux', { APPDATA: appData }, '/home/ada')).toBe('/home/ada/.config/forge');
 });

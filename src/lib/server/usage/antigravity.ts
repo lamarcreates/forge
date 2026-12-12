@@ -242,7 +242,7 @@ const withReadonlyDatabase = <T>(file: string, fn: (database: Database) => T): T
     return database;
   };
   const openSnapshot = () => {
-    const tempDir = mkdtempSync(join(tmpdir(), 'token-tracker-ag-snap-'));
+    const tempDir = mkdtempSync(join(tmpdir(), 'forge-ag-snap-'));
     try {
       const target = join(tempDir, 'snapshot.db');
       const walFile = `${file}-wal`;
@@ -1098,7 +1098,8 @@ export const collectAntigravityFiles = Effect.fn('usage.collectAntigravityFiles'
   const path = yield* Path.Path;
   const cache =
     options.cacheDirectory && (yield* prepareParsedCache(options.cacheDirectory)) ? options.cacheDirectory : undefined;
-  const configuredT3 = options.t3DataDirectory ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
+  const configuredT3 =
+    options.t3DataDirectory ?? process.env.FORGE_T3_DATA_DIR ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
   const t3Root = configuredT3?.trim() || path.join(options.home, '.t3', 'userdata');
   const t3Directory = path.resolve(
     t3Root === '~' ? options.home : t3Root.startsWith('~/') ? path.join(options.home, t3Root.slice(2)) : t3Root,

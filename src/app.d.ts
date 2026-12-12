@@ -9,7 +9,8 @@ declare global {
     interface Platform {
       env: {
         readonly HUB: { fetch(request: Request): Promise<Response> };
-        readonly TOKEN_TRACKER_DASHBOARD_PASSCODE: string;
+        readonly FORGE_DASHBOARD_PASSCODE?: string;
+        readonly TOKEN_TRACKER_DASHBOARD_PASSCODE?: string;
         readonly LOGIN_RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
       };
     }

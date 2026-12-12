@@ -7,7 +7,7 @@ const literal = <const Value extends string>(value: unknown, values: readonly Va
   values.find((entry) => entry === value) ?? fallback;
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
-// Every workbench control lives in the URL. Defaults are omitted, so `/` is
+// Every workbench control lives in the URL. Defaults are omitted, so `/tokens` is
 // the unfiltered overview and Back walks through scope changes.
 // Filters stay encoded strings ('' = all, 'none' = nothing) so links round-trip exactly.
 // An empty range follows this browser's saved default.
@@ -45,7 +45,7 @@ export type WorkbenchParams = ReturnType<typeof validate>;
 export const workbenchUrlSchema: StandardSchemaV1<unknown, WorkbenchParams> = {
   '~standard': {
     version: 1,
-    vendor: 'token-tracker',
+    vendor: 'forge',
     validate: (input: unknown) =>
       typeof input !== 'object' || input === null || Array.isArray(input)
         ? { issues: [{ path: [], message: 'Expected object' }] }

@@ -28,26 +28,28 @@ const isLoopbackHost = (hostname: string) => {
 };
 
 export const traceSourceConfig = (dataDirectory: string, env: NodeJS.ProcessEnv = process.env) => {
-  const url = env.TOKEN_TRACKER_TRACES_URL?.trim();
+  const url = env.FORGE_TRACES_URL?.trim() || env.TOKEN_TRACKER_TRACES_URL?.trim();
   if (!url) return Result.succeed(undefined);
   const parsedUrl = URL.canParse(url) ? new URL(url) : undefined;
   const secureUrl =
     parsedUrl !== undefined &&
     (parsedUrl.protocol === 'https:' || (parsedUrl.protocol === 'http:' && isLoopbackHost(parsedUrl.hostname)));
-  const since = new Date(env.TOKEN_TRACKER_TRACES_SINCE?.trim() || '1970-01-01T00:00:00Z');
-  const minutes = Number(env.TOKEN_TRACKER_TRACES_INTERVAL_MINUTES ?? 5);
+  const since = new Date(
+    env.FORGE_TRACES_SINCE?.trim() || env.TOKEN_TRACKER_TRACES_SINCE?.trim() || '1970-01-01T00:00:00Z',
+  );
+  const minutes = Number(env.FORGE_TRACES_INTERVAL_MINUTES ?? env.TOKEN_TRACKER_TRACES_INTERVAL_MINUTES ?? 5);
   if (!secureUrl || !Number.isFinite(since.getTime()) || !(minutes >= 0.5 && minutes <= 1440))
     return Result.fail(
       new TraceSourceError({
         message:
-          'Trace source: TOKEN_TRACKER_TRACES_URL must be an https:// URL (or loopback http://), TOKEN_TRACKER_TRACES_SINCE an ISO time, and TOKEN_TRACKER_TRACES_INTERVAL_MINUTES 0.5–1440.',
+          'Trace source: FORGE_TRACES_URL must be an https:// URL (or loopback http://), FORGE_TRACES_SINCE an ISO time, and FORGE_TRACES_INTERVAL_MINUTES 0.5–1440.',
       }),
     );
-  const projectsFile = env.TOKEN_TRACKER_TRACES_PROJECTS?.trim();
+  const projectsFile = env.FORGE_TRACES_PROJECTS?.trim() || env.TOKEN_TRACKER_TRACES_PROJECTS?.trim();
   return Result.succeed<TraceSourceConfig>({
     url,
-    user: env.TOKEN_TRACKER_TRACES_USER?.trim() || 'agent_reader',
-    passwordFile: env.TOKEN_TRACKER_TRACES_PASSWORD_FILE?.trim() ?? '',
+    user: env.FORGE_TRACES_USER?.trim() || env.TOKEN_TRACKER_TRACES_USER?.trim() || 'agent_reader',
+    passwordFile: env.FORGE_TRACES_PASSWORD_FILE?.trim() || env.TOKEN_TRACKER_TRACES_PASSWORD_FILE?.trim() || '',
     since: since.toISOString(),
     intervalMs: minutes * 60_000,
     ...(projectsFile ? { projectsFile } : {}),

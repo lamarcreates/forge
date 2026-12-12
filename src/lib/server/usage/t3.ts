@@ -13,12 +13,13 @@ export const readT3Metadata = Effect.fn('usage.readT3Metadata')(
   function* (options: T3Options) {
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
-    const configured = options.dataDirectory ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
+    const configured = options.dataDirectory ?? process.env.FORGE_T3_DATA_DIR ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
     const root = configured?.trim() || path.join(options.home, '.t3', 'userdata');
     const directory = path.resolve(
       root === '~' ? options.home : root.startsWith('~/') ? path.join(options.home, root.slice(2)) : root,
     );
-    const baseUrl = options.url ?? process.env.TOKEN_TRACKER_T3_URL ?? 'https://app.t3.codes';
+    const baseUrl =
+      options.url ?? process.env.FORGE_T3_URL ?? process.env.TOKEN_TRACKER_T3_URL ?? 'https://app.t3.codes';
     const identityPath = path.join(directory, 'environment-id');
     const identityInfo = yield* Effect.result(fs.stat(identityPath));
     if (Result.isFailure(identityInfo) && identityInfo.failure.reason._tag !== 'NotFound') options.onFailure?.();

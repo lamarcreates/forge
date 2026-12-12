@@ -6,16 +6,17 @@ export const themes = ['system', 'light', 'dark'] as const;
 export const Theme = Schema.Literals(themes);
 export type Theme = typeof Theme.Type;
 
-const themeStorageKey = 'token-tracker-theme';
+const themeStorageKey = 'forge-theme';
+const legacyThemeStorageKey = 'token-tracker-theme';
 const isTheme = (value: unknown): value is Theme => themes.some((t) => t === value);
 
 export const readStoredTheme = (): Theme => {
-  if (typeof window === 'undefined') return 'system';
+  if (typeof window === 'undefined') return 'dark';
   try {
-    const stored = localStorage.getItem(themeStorageKey);
-    return isTheme(stored) ? stored : 'system';
+    const stored = localStorage.getItem(themeStorageKey) ?? localStorage.getItem(legacyThemeStorageKey);
+    return isTheme(stored) ? stored : 'dark';
   } catch {
-    return 'system';
+    return 'dark';
   }
 };
 

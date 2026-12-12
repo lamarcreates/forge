@@ -83,7 +83,7 @@ export const LoginPage = Html.component({
         .attr('method', 'POST')
         .on('submit', LoginMessage.SubmittedForm())
         .children(
-          h.h1.children('Token tracker', h.span('.')),
+          h.h1.children('Forge', h.span('.')),
           h.label.attr('for', 'passcode').children('Passcode'),
           h.input
             .id('passcode')

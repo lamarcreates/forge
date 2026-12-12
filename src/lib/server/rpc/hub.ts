@@ -59,7 +59,7 @@ export class LocalUsage extends Context.Service<
     readonly collect: Effect.Effect<UsageResult, CollectionError>;
     readonly revision?: (previous?: UsageResult) => Effect.Effect<string, CollectionError>;
   }
->()('token-tracker/LocalUsage') {}
+>()('forge/LocalUsage') {}
 
 export const noLocalUsage = Layer.succeed(LocalUsage, {
   collect: Effect.succeed({ events: [], sources: [], warnings: [], pricingUpdatedAt: '' }),
@@ -133,14 +133,14 @@ export class UsageFeed extends Context.Service<
   {
     readonly run: (refreshed: Effect.Effect<void>) => Effect.Effect<void, never, UsageStore | HubPricing | Scope.Scope>;
   }
->()('token-tracker/UsageFeed') {}
+>()('forge/UsageFeed') {}
 
 class SnapshotInput extends Context.Service<SnapshotInput, { current: UsageResult; state: PricingState }>()(
-  'token-tracker/SnapshotInput',
+  'forge/SnapshotInput',
 ) {}
 
 export class HubPricing extends Context.Service<HubPricing, ReturnType<typeof makePricingRuntime>>()(
-  'token-tracker/HubPricing',
+  'forge/HubPricing',
 ) {}
 
 // Hub state that lives entirely in one SQLite database: usage, devices, and
@@ -201,8 +201,8 @@ const uniqueEvents = (
   return records;
 };
 
-const dashboardProofHeader = 'x-token-tracker-pricing-access';
-const pricingPolicyProofHeader = 'x-token-tracker-pricing-policy-access';
+const dashboardProofHeader = 'x-forge-pricing-access';
+const pricingPolicyProofHeader = 'x-forge-pricing-policy-access';
 const normalizedQuery = (query: UsageQuery): UsageQuery => ({
   range: query.range ?? '30d',
   timezone: query.timezone ?? 'UTC',

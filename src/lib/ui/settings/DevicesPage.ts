@@ -413,7 +413,7 @@ const DevicesPageBase = Html.component({
         .children(
           Icon(h, 'terminal', 15),
           h.span('Connect a device'),
-          h.code(`token-tracker connect ${h.props.origin} --pairing-secret <secret>`),
+          h.code(`forge connect ${h.props.origin} --pairing-secret <secret>`),
         ),
     );
   },

@@ -5,20 +5,29 @@ const { spawnSync } = require('node:child_process');
 
 // Bun names the Windows target `windows`; build-cli.ts writes `.exe` binaries for it.
 const windows = process.platform === 'win32';
-const binary = join(
-  __dirname,
-  'dist',
-  `token-tracker-${windows ? 'windows' : process.platform}-${process.arch}${windows ? '.exe' : ''}`,
-);
-if (!existsSync(binary)) {
+const platform = windows ? 'windows' : process.platform;
+const ext = windows ? '.exe' : '';
+const candidates = [
+  join(__dirname, 'dist', `forge-${platform}-${process.arch}${ext}`),
+  join(__dirname, 'dist', `forge${ext}`),
+  join(__dirname, 'dist', `token-tracker-${platform}-${process.arch}${ext}`),
+];
+const binary = candidates.find((candidate) => existsSync(candidate));
+const sourceEntry = join(__dirname, 'src', 'cli', 'run.ts');
+const run = binary
+  ? () => spawnSync(binary, process.argv.slice(2), { stdio: 'inherit' })
+  : existsSync(sourceEntry)
+    ? () => spawnSync('bun', [sourceEntry, ...process.argv.slice(2)], { stdio: 'inherit' })
+    : null;
+if (!run) {
   console.error(
-    `Token tracker supports macOS, Linux, and Windows on x64 or arm64. No binary was bundled for ${process.platform}-${process.arch}.`,
+    `Forge supports macOS, Linux, and Windows on x64 or arm64. No binary was bundled for ${process.platform}-${process.arch}.`,
   );
   process.exit(1);
 }
-const result = spawnSync(binary, process.argv.slice(2), { stdio: 'inherit' });
+const result = run();
 if (result.error) {
-  console.error(`Could not start token tracker: ${result.error.message}`);
+  console.error(`Could not start Forge: ${result.error.message}`);
   process.exit(1);
 }
 if (result.signal) {

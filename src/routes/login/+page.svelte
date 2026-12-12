@@ -24,11 +24,11 @@
   });
 </script>
 
-<svelte:head><title>Sign in · Token tracker</title><meta name="robots" content="noindex" /></svelte:head>
+<svelte:head><title>Sign in · Forge</title><meta name="robots" content="noindex" /></svelte:head>
 <div bind:this={container}>
   <main class="login">
     <form method="POST">
-      <h1>Token tracker<span>.</span></h1>
+      <h1>Forge<span>.</span></h1>
       <label for="passcode">Passcode</label>
       <input id="passcode" name="passcode" type="password" autocomplete="current-password" required maxlength="1024" />
       <p class="message" role="status">{form?.message ?? ''}</p>

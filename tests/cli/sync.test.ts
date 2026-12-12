@@ -40,6 +40,8 @@ test('CLI pairs and uploads once, then sends imported historical records and cor
     const child = Bun.spawn([process.execPath, resolve('src/cli/run.ts'), ...args], {
       env: {
         ...process.env,
+        FORGE_CONFIG_DIR: undefined,
+        FORGE_DATA_DIR: undefined,
         HOME: home,
         TOKEN_TRACKER_CONFIG_DIR: configuration,
         TOKEN_TRACKER_DATA_DIR: join(home, '.local', 'share', 'token-tracker'),

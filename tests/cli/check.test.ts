@@ -9,6 +9,8 @@ const runCheck = async (directory: string, args: string[] = []) => {
   const child = Bun.spawn([process.execPath, resolve('src/cli/run.ts'), ...args, '--json'], {
     env: {
       ...process.env,
+      FORGE_CONFIG_DIR: undefined,
+      FORGE_DATA_DIR: undefined,
       HOME: directory,
       TOKEN_TRACKER_CONFIG_DIR: join(directory, 'config'),
       TOKEN_TRACKER_DATA_DIR: join(directory, '.local', 'share', 'token-tracker'),

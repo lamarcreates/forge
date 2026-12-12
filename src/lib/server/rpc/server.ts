@@ -38,10 +38,11 @@ export type ServerOptions = {
   readonly autoRefreshPricing?: boolean;
 };
 
-const dataDirectory = (options: ServerOptions) =>
+export const dataDirectory = (options: ServerOptions = {}, env: NodeJS.ProcessEnv = process.env) =>
   options.dataDirectory ??
-  process.env.TOKEN_TRACKER_DATA_DIR ??
-  join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'token-tracker');
+  env.FORGE_DATA_DIR ??
+  env.TOKEN_TRACKER_DATA_DIR ??
+  join(env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'forge');
 
 const decodeViewHint = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -85,7 +86,8 @@ const hubFiles = (options: ServerOptions) =>
     try: async () => {
       const directory = dataDirectory(options);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      let pairingSecret = options.pairingSecret ?? process.env.TOKEN_TRACKER_PAIRING_SECRET;
+      let pairingSecret =
+        options.pairingSecret ?? process.env.FORGE_PAIRING_SECRET ?? process.env.TOKEN_TRACKER_PAIRING_SECRET;
       if (!pairingSecret) {
         const secretPath = join(directory, 'pairing-secret');
         try {
@@ -175,11 +177,7 @@ export const localUsageLayer = Layer.effect(
     const path = yield* Path.Path;
     const collect = collectUsage({
       deviceId: device.id,
-      cacheDirectory: path.join(
-        process.env.XDG_CACHE_HOME || path.join(homedir(), '.cache'),
-        'token-tracker',
-        'dashboard',
-      ),
+      cacheDirectory: path.join(process.env.XDG_CACHE_HOME || path.join(homedir(), '.cache'), 'forge', 'dashboard'),
     }).pipe(Effect.provideService(FileSystem.FileSystem, filesystem), Effect.provideService(Path.Path, path));
     return {
       device,
@@ -193,17 +191,24 @@ export const localUsageLayer = Layer.effect(
   }),
 ).pipe(Layer.provide(BunServices.layer));
 
-// The self-hosted hub serves CLI packages from TOKEN_TRACKER_DOWNLOAD_DIR.
+// The self-hosted hub serves CLI packages from FORGE_DOWNLOAD_DIR (or legacy TOKEN_TRACKER_DOWNLOAD_DIR).
 const downloads = HttpRouter.add(
   'GET',
   '/downloads/:file',
   Effect.gen(function* () {
     const { file } = yield* HttpRouter.params;
-    const directory = process.env.TOKEN_TRACKER_DOWNLOAD_DIR?.trim();
+    const directory = process.env.FORGE_DOWNLOAD_DIR?.trim() || process.env.TOKEN_TRACKER_DOWNLOAD_DIR?.trim();
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
     const notFound = HttpServerResponse.empty({ status: 404 });
     const allowed = new Set([
+      'forge-0.4.1.tgz',
+      'forge-linux-x64',
+      'forge-linux-arm64',
+      'forge-darwin-x64',
+      'forge-darwin-arm64',
+      'forge-windows-x64.exe',
+      'forge-windows-arm64.exe',
       'token-tracker-0.3.0.tgz',
       'token-tracker-0.4.0.tgz',
       'token-tracker-0.4.1.tgz',
@@ -225,7 +230,7 @@ const downloads = HttpRouter.add(
   }),
 ).pipe(HttpRouter.provideRequest(Layer.mergeAll(BunServices.layer, BunHttpPlatform.layer)));
 
-// With TOKEN_TRACKER_TRACES_URL the hub reads usage from the trace store
+// With FORGE_TRACES_URL (or legacy TOKEN_TRACKER_TRACES_URL) the hub reads usage from the trace store
 // instead of this machine's logs; its stored collector history stays visible.
 const traceServices = (options: ServerOptions) => {
   const config = traceSourceConfig(dataDirectory(options));
@@ -283,7 +288,7 @@ export const handleRpcRequest = (request: Request, collectorOnly = false) => {
 // A trace source pulls on a timer, so its hub starts with the server rather
 // than on the first request. Health is the cheapest request that builds it.
 export const startRpcServer = () =>
-  process.env.TOKEN_TRACKER_TRACES_URL?.trim()
+  (process.env.FORGE_TRACES_URL ?? process.env.TOKEN_TRACKER_TRACES_URL)?.trim()
     ? handleRpcRequest(new Request('http://127.0.0.1/api/health')).then(() => undefined)
     : Promise.resolve();
 
@@ -299,6 +304,6 @@ else {
   // and drained active connections. Disposing on the signal itself would retire
   // the shared database/runtime while those requests were still using it.
   process.once('sveltekit:shutdown', () => {
-    void disposeRpcServer().catch((error: unknown) => console.error('Could not close token tracker resources:', error));
+    void disposeRpcServer().catch((error: unknown) => console.error('Could not close Forge resources:', error));
   });
 }

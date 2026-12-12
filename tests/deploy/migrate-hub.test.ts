@@ -15,7 +15,7 @@ import type { UsageEvent } from '../../src/lib/shared/domain';
 const pairingSecret = 'test-migration-pairing-secret';
 const migrate = async (source: string, target: string) => {
   const child = Bun.spawn([process.execPath, resolve('scripts/migrate-hub.ts'), source, target], {
-    env: { ...process.env, TOKEN_TRACKER_PAIRING_SECRET: pairingSecret },
+    env: { ...process.env, FORGE_PAIRING_SECRET: undefined, TOKEN_TRACKER_PAIRING_SECRET: pairingSecret },
     stdout: 'pipe',
     stderr: 'pipe',
   });

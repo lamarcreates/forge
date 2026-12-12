@@ -12,14 +12,14 @@ import { SourceStatus, UsageEvent, type SyncBatch } from '../src/lib/shared/doma
 // another hub through its ordinary RPCs, preserving record IDs, payloads, and
 // pricing snapshots so later uploads from the same devices deduplicate.
 //
-//   TOKEN_TRACKER_PAIRING_SECRET=<target secret> bun scripts/migrate-hub.ts <source data dir> <target URL>
+//   FORGE_PAIRING_SECRET=<target secret> bun scripts/migrate-hub.ts <source data dir> <target URL>
 //
 // Stop the source hub first (or copy its data directory) so no uploads arrive
 // mid-migration. Rerunning is safe: unchanged records are acknowledged as no-ops.
 class MigrationFailure extends Data.TaggedError('MigrationFailure')<{ readonly message: string }> {}
 
 const [sourceArgument, targetArgument] = process.argv.slice(2);
-const pairingSecret = process.env.TOKEN_TRACKER_PAIRING_SECRET ?? '';
+const pairingSecret = process.env.FORGE_PAIRING_SECRET || process.env.TOKEN_TRACKER_PAIRING_SECRET || '';
 const pageSize = 2_000;
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(UsageEvent));
 const decodeSources = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(SourceStatus)));
@@ -27,8 +27,7 @@ const decodeSources = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Arra
 const migrate = Effect.gen(function* () {
   if (!sourceArgument || !targetArgument || !pairingSecret)
     return yield* new MigrationFailure({
-      message:
-        'Usage: TOKEN_TRACKER_PAIRING_SECRET=<target secret> bun scripts/migrate-hub.ts <source data dir> <target URL>',
+      message: 'Usage: FORGE_PAIRING_SECRET=<target secret> bun scripts/migrate-hub.ts <source data dir> <target URL>',
     });
   const source = resolve(sourceArgument);
   const sql = yield* SqlClient.SqlClient;

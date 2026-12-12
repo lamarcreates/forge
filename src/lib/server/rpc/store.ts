@@ -56,7 +56,7 @@ export class ServerConfiguration extends Context.Service<
     // to the traces: uploads still succeed, but those records are not stored.
     readonly collectorCutoff?: string;
   }
->()('token-tracker/ServerConfiguration') {}
+>()('forge/ServerConfiguration') {}
 
 const validateDevice = (device: DeviceRegistration) => {
   if (
@@ -158,7 +158,7 @@ const removeDimension = (record: 'NEW' | 'OLD') => {
     DELETE FROM usage_dimensions WHERE ${where} AND records = 0;`;
 };
 
-export class UsageStore extends Context.Service<UsageStore>()('token-tracker/UsageStore', {
+export class UsageStore extends Context.Service<UsageStore>()('forge/UsageStore', {
   make: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const configuration = yield* ServerConfiguration;

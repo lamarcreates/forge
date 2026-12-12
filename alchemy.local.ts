@@ -11,7 +11,7 @@ import { DashboardService, dashboardServiceProvider } from './src/deploy/dashboa
 // the checkout, and keep it running as a user service. Usage data, the pairing
 // secret, and pricing stay in the usual private data directory.
 export default Alchemy.Stack(
-  'TokenTrackerLocal',
+  'ForgeLocal',
   {
     providers: Layer.mergeAll(Command.providers(), dashboardServiceProvider()),
     state: Alchemy.localState(),
@@ -21,7 +21,7 @@ export default Alchemy.Stack(
     const host = yield* Config.String('HOST').pipe(Config.withDefault('127.0.0.1'));
     const port = yield* Config.Port('PORT').pipe(Config.withDefault(8787));
     const origin = yield* Config.String('ORIGIN').pipe(Config.withDefault(''));
-    const name = stage === 'local' ? 'token-tracker-dashboard' : `token-tracker-dashboard-${stage}`;
+    const name = stage === 'local' ? 'forge-dashboard' : `forge-dashboard-${stage}`;
     const build = yield* Command.Build('DashboardBuild', {
       command: 'bun run build',
       outdir: 'build',
@@ -30,6 +30,19 @@ export default Alchemy.Stack(
     const passthrough = [
       'BODY_SIZE_LIMIT',
       'XDG_CACHE_HOME',
+      'FORGE_DATA_DIR',
+      'FORGE_CONFIG_DIR',
+      'FORGE_DOWNLOAD_DIR',
+      'FORGE_PAIRING_SECRET',
+      'FORGE_DASHBOARD_PASSCODE',
+      'FORGE_T3_DATA_DIR',
+      'FORGE_T3_URL',
+      'FORGE_TRACES_URL',
+      'FORGE_TRACES_USER',
+      'FORGE_TRACES_PASSWORD_FILE',
+      'FORGE_TRACES_SINCE',
+      'FORGE_TRACES_INTERVAL_MINUTES',
+      'FORGE_TRACES_PROJECTS',
       'TOKEN_TRACKER_DOWNLOAD_DIR',
       'TOKEN_TRACKER_PAIRING_SECRET',
       'TOKEN_TRACKER_DASHBOARD_PASSCODE',

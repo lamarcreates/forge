@@ -1,7 +1,7 @@
 import type { RequestEvent } from '@sveltejs/kit';
 
 export const dashboardPasscode = ({ platform }: { platform?: Pick<App.Platform, 'env'> }) =>
-  platform?.env.TOKEN_TRACKER_DASHBOARD_PASSCODE ?? '';
+  platform?.env.FORGE_DASHBOARD_PASSCODE ?? platform?.env.TOKEN_TRACKER_DASHBOARD_PASSCODE ?? '';
 
 // Cloudflare hub: the dashboard Worker forwards RPC, health, and downloads to
 // the Hub Worker, whose Durable Object owns the SQLite database.
@@ -11,7 +11,7 @@ export const handleHubRequest = async ({
   locals,
 }: Pick<RequestEvent, 'request' | 'locals'> & { platform?: Pick<App.Platform, 'env'> }) => {
   if (request.signal.aborted) return new Response(null, { status: 499 });
-  if (!platform) return new Response('The token tracker hub is not bound.', { status: 503 });
+  if (!platform) return new Response('The Forge hub is not bound.', { status: 503 });
   const url = new URL(request.url);
   // POST handlers are RPC. Canonicalize the path so encoded spellings cannot
   // bypass the collector-only route for a request without a session.

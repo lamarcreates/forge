@@ -1,7 +1,8 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { TOKEN_TRACKER_DASHBOARD_PASSCODE } from '$app/env/private';
+import { FORGE_DASHBOARD_PASSCODE, TOKEN_TRACKER_DASHBOARD_PASSCODE } from '$app/env/private';
 
-export const dashboardPasscode = (_event: RequestEvent) => TOKEN_TRACKER_DASHBOARD_PASSCODE ?? null;
+export const dashboardPasscode = (_event: RequestEvent) =>
+  FORGE_DASHBOARD_PASSCODE ?? TOKEN_TRACKER_DASHBOARD_PASSCODE ?? null;
 
 // Hooks import this module on every route. Opening settings or signing in must
 // not start the accounting hub (SQLite migrations, collectors, or view warmer).
@@ -13,7 +14,7 @@ export const handleHubRequest = async ({ request, locals }: RequestEvent) => {
 // Only a configured trace source starts the hub with the server; it pulls on a
 // timer. Otherwise the hub still starts on its first request, as above.
 export const startHub = async () => {
-  if (!process.env.TOKEN_TRACKER_TRACES_URL?.trim()) return;
+  if (!(process.env.FORGE_TRACES_URL ?? process.env.TOKEN_TRACKER_TRACES_URL)?.trim()) return;
   const { startRpcServer } = await import('../rpc/server');
   await startRpcServer();
 };

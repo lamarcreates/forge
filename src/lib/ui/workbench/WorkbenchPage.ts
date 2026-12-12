@@ -44,7 +44,6 @@ import {
 } from '#lib/shared/domain';
 import { initialOrder, isDefaultSessionSort } from '#lib/shared/session-sort';
 import { Icon } from '../components/Icon';
-import { MastThemeButton } from '../components/Theme';
 import {
   GetDevices,
   GetUsageBucket,
@@ -817,31 +816,6 @@ const WorkbenchContentBase = Html.component({
     };
 
     return h.div.class('usage-app').children(
-      h.header.class('wb-mast').children(
-        h.div.class('wb-wrap wb-mast-inner').children(
-          h.a
-            .class('wb-brand')
-            .attrs({ href: '/', 'aria-label': 'Token tracker overview' })
-            .children(
-              h.svg
-                .attrs({
-                  width: '23',
-                  height: '24',
-                  viewBox: '0 0 28 28',
-                  fill: 'currentColor',
-                  'aria-hidden': 'true',
-                })
-                .children(h.path.attr('d', 'M2 16h5v10H2zM11 9h5v17h-5zM20 2h5v24h-5z')),
-              h.span.children('Token tracker', h.b('.')),
-            ),
-          h.div
-            .class('mast-tools')
-            .children(
-              h.a.attrs({ href: '/settings', 'aria-label': 'Settings' }).children(Icon(h, 'settings', 17)),
-              MastThemeButton(h, {}),
-            ),
-        ),
-      ),
       h.main.class('wb-wrap wb-main').children(
         h.div.class('wb-board').children(
           h.div.class('wb-question').children(
@@ -1025,7 +999,7 @@ const WorkbenchContentBase = Html.component({
                       },
                     }),
                   )
-              : !error && h.div.class('wb-loading').attr('role', 'status').children('Reading tracker usage…'),
+              : !error && h.div.class('wb-loading').attr('role', 'status').children('Reading token usage…'),
           ),
           data &&
             h.div

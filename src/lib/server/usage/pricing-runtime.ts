@@ -27,8 +27,9 @@ const maximumStateBytes = 20 * 1024 * 1024;
 const dataDirectory = (directory?: string) =>
   resolve(
     directory ??
+      process.env.FORGE_DATA_DIR ??
       process.env.TOKEN_TRACKER_DATA_DIR ??
-      join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'token-tracker'),
+      join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'forge'),
   );
 const storedByDirectory = new Map<string, { fingerprint: string | null; stored: StoredPricing }>();
 const rememberStored = (directory: string, fingerprint: string | null, stored: StoredPricing) => {

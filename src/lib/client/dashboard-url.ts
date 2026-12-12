@@ -108,7 +108,7 @@ type DashboardUrlState = ReturnType<typeof validateDashboardParams>;
 export const dashboardUrlSchemaFor = (range: DashboardRange): StandardSchemaV1<unknown, DashboardUrlState> => ({
   '~standard': {
     version: 1 as const,
-    vendor: 'token-tracker',
+    vendor: 'forge',
     validate: (input: unknown) =>
       typeof input !== 'object' || input === null || Array.isArray(input)
         ? { issues: [{ path: [], message: 'Expected object' }] }
@@ -117,11 +117,12 @@ export const dashboardUrlSchemaFor = (range: DashboardRange): StandardSchemaV1<u
 });
 export const dashboardUrlSchema = dashboardUrlSchemaFor(defaultDashboardRange);
 
-const defaultRangeKey = 'token-tracker-default-range';
+const defaultRangeKey = 'forge-default-range';
+const legacyDefaultRangeKey = 'token-tracker-default-range';
 export const readDefaultRange = (): DashboardRange => {
   if (typeof window === 'undefined') return defaultDashboardRange;
   try {
-    const stored = localStorage.getItem(defaultRangeKey);
+    const stored = localStorage.getItem(defaultRangeKey) ?? localStorage.getItem(legacyDefaultRangeKey);
     return rangeValues.find((range) => range === stored) ?? defaultDashboardRange;
   } catch {
     return defaultDashboardRange;
@@ -135,11 +136,14 @@ export const saveDefaultRange = (range: DashboardRange) => {
   }
 };
 
-const hiddenProjectsKey = 'token-tracker-hidden-projects';
+const hiddenProjectsKey = 'forge-hidden-projects';
+const legacyHiddenProjectsKey = 'token-tracker-hidden-projects';
 export const readHiddenProjects = (): readonly string[] => {
   if (typeof window === 'undefined') return [];
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(hiddenProjectsKey) ?? '[]');
+    const stored: unknown = JSON.parse(
+      localStorage.getItem(hiddenProjectsKey) ?? localStorage.getItem(legacyHiddenProjectsKey) ?? '[]',
+    );
     return Array.isArray(stored) && stored.every((item) => typeof item === 'string') ? [...new Set(stored)] : [];
   } catch {
     return [];

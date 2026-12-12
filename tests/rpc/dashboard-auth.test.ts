@@ -40,6 +40,18 @@ test('Cloudflare forwarding separates signed-in dashboard reads from authenticat
   try {
     // Missing bindings fail closed instead of making a public dashboard.
     expect(dashboardPasscode({})).toBe('');
+    expect(dashboardPasscode({ platform })).toBe(passcode);
+    expect(
+      dashboardPasscode({
+        platform: {
+          env: {
+            ...platform.env,
+            FORGE_DASHBOARD_PASSCODE: 'forge-primary-passcode',
+            TOKEN_TRACKER_DASHBOARD_PASSCODE: passcode,
+          },
+        },
+      }),
+    ).toBe('forge-primary-passcode');
     const registered = await rpc('RegisterDevice', { device, pairingSecret });
     const decoded: { exit?: { value?: { token?: string } } } = JSON.parse(registered.trim());
     const token = decoded.exit?.value?.token;
@@ -53,6 +65,9 @@ test('Cloudflare forwarding separates signed-in dashboard reads from authenticat
         tag: 'GetPricingPolicy',
         payload: {},
         headers: [
+          ['x-forge-pricing-policy-access', ''],
+          ['x-forge-pricing-access', ''],
+          ['x-forge-collector-access', ''],
           ['x-token-tracker-pricing-policy-access', ''],
           ['x-token-tracker-collector-access', ''],
         ],

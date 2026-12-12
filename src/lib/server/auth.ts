@@ -1,6 +1,6 @@
 // Web Crypto works in both Bun and Cloudflare Workers. The passcode never
 // leaves the server; cookies carry only an expiry, nonce, and HMAC signature.
-export const sessionCookie = 'token-tracker-session';
+export const sessionCookie = 'forge-session';
 export const sessionMaxAge = 30 * 24 * 60 * 60;
 const encoder = new TextEncoder();
 const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');

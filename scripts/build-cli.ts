@@ -31,12 +31,12 @@ await mkdir('dist', { recursive: true });
 const target = targets.find((target) => target === requested);
 // cli.cjs maps process.platform win32 to this `windows` name and adds `.exe`.
 const suffix = target?.startsWith('bun-windows-') || (!target && process.platform === 'win32') ? '.exe' : '';
-const outfile = resolve(`${target ? `dist/token-tracker-${target.slice(4)}` : 'dist/token-tracker'}${suffix}`);
+const outfile = resolve(`${target ? `dist/forge-${target.slice(4)}` : 'dist/forge'}${suffix}`);
 const result = await Bun.build({
   entrypoints: ['./src/cli/run.ts'],
   target: 'bun',
   minify: true,
-  ...(commit ? { define: { TOKEN_TRACKER_BUILD: JSON.stringify(commit) } } : {}),
+  ...(commit ? { define: { FORGE_BUILD: JSON.stringify(commit), TOKEN_TRACKER_BUILD: JSON.stringify(commit) } } : {}),
   compile: {
     ...(target ? { target } : {}),
     outfile,

@@ -4,12 +4,15 @@
     <meta charset="utf-8" />
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="description" content="Your AI usage, across models, harnesses, and machines." />
+    <meta
+      name="description"
+      content="Forge — Personal fleet monitor, distributed job queue, storage, and AI token tracking."
+    />
     <script>
       (() => {
-        let preference = 'system';
+        let preference = 'dark';
         try {
-          preference = localStorage.getItem('token-tracker-theme') || 'system';
+          preference = localStorage.getItem('forge-theme') || localStorage.getItem('token-tracker-theme') || 'dark';
         } catch {}
         const dark =
           preference === 'dark' || (preference !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);

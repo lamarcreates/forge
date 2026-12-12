@@ -1,13 +1,14 @@
 {
-  "name": "@davis7/token-tracker",
+  "name": "@lamarcreates/forge",
   "version": "0.4.1",
   "private": true,
   "bin": {
+    "forge": "./cli.cjs",
     "token-tracker": "./cli.cjs"
   },
   "files": [
     "cli.cjs",
-    "dist/token-tracker-*",
+    "dist/forge-*",
     "build",
     "patches",
     "README.md",

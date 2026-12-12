@@ -26,11 +26,11 @@ export type DashboardServiceProps = {
 };
 
 export type DashboardService = Resource<
-  'TokenTracker.DashboardService',
+  'Forge.DashboardService',
   DashboardServiceProps,
   { readonly url: string; readonly manager: 'systemd' | 'launchd'; readonly unit: string }
 >;
-export const DashboardService = Resource<DashboardService>('TokenTracker.DashboardService');
+export const DashboardService = Resource<DashboardService>('Forge.DashboardService');
 
 export class ServiceError extends Data.TaggedError('ServiceError')<{ readonly message: string }> {}
 
@@ -54,7 +54,7 @@ const manager = () =>
       : Effect.fail(new ServiceError({ message: 'The local dashboard service supports Linux and macOS.' }));
 const systemdUnit = (name: string) =>
   join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd', 'user', `${name}.service`);
-const launchdLabel = (name: string) => `sh.davis.${name}`;
+const launchdLabel = (name: string) => `com.lamarcreates.${name}`;
 const launchdPlistPath = (name: string) => join(homedir(), 'Library', 'LaunchAgents', `${launchdLabel(name)}.plist`);
 const launchctl = (args: readonly string[]) => run('launchctl', args).pipe(Effect.asVoid);
 
@@ -89,7 +89,7 @@ const command = (props: DashboardServiceProps) => [props.bun, join(props.appDire
 export const dashboardSystemdUnit = (props: DashboardServiceProps) =>
   [
     '[Unit]',
-    'Description=Token tracker dashboard',
+    'Description=Forge dashboard',
     'After=network.target',
     '',
     '[Service]',

@@ -153,11 +153,14 @@ const connect = Command.make(
           message: 'Use an HTTP or HTTPS dashboard URL without embedded credentials.',
         }),
     });
-    const secret = Option.getOrElse(options.secret, () => process.env.TOKEN_TRACKER_PAIRING_SECRET ?? '');
+    const secret = Option.getOrElse(
+      options.secret,
+      () => process.env.FORGE_PAIRING_SECRET || process.env.TOKEN_TRACKER_PAIRING_SECRET || '',
+    );
     if (!secret)
       return yield* Effect.fail(
         new CliFailure({
-          message: 'Pass --pairing-secret or set TOKEN_TRACKER_PAIRING_SECRET to the dashboard’s pairing secret.',
+          message: 'Pass --pairing-secret or set FORGE_PAIRING_SECRET to the dashboard’s pairing secret.',
         }),
       );
     const local = yield* getLocalDevice();
@@ -320,7 +323,9 @@ const serve = Command.make(
   }),
 ).pipe(Command.withDescription('Start the SvelteKit dashboard through Bun.'));
 
-export const cli = makeCheckCommand('token-tracker').pipe(
-  Command.withDescription('Token usage for Claude Code, Codex, Pi, Grok Build, Muse, Cursor, and Antigravity.'),
+export const cli = makeCheckCommand('forge').pipe(
+  Command.withDescription(
+    'Forge fleet control and token usage for Claude Code, Codex, Pi, Grok Build, Muse, Cursor, and Antigravity.',
+  ),
   Command.withSubcommands([check, connect, sync, status, disconnect, serve, cursor]),
 );

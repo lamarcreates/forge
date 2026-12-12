@@ -89,7 +89,7 @@ const wrapClient = (client: ReturnType<typeof makeDashboardClient>): DashboardRp
     runAbortable('Could not update pricing. Try again.', () => client.refreshPricing(adminSecret)),
 });
 
-export class DashboardRpc extends Context.Service<DashboardRpc, DashboardRpcShape>()('token-tracker/DashboardRpc') {
+export class DashboardRpc extends Context.Service<DashboardRpc, DashboardRpcShape>()('forge/DashboardRpc') {
   static readonly layer = (url = '/rpc', requestTimeoutMs = 120_000) =>
     Layer.effect(
       this,

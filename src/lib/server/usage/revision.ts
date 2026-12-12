@@ -120,13 +120,14 @@ export const usageRevision = (options: CollectionOptions = {}, repositoryOptions
           observationUnavailable = true;
           inventoryRecords.push(`cursor:${snapshot}:unavailable`);
         }
-        const configured = options.t3DataDirectory ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
+        const configured =
+          options.t3DataDirectory ?? process.env.FORGE_T3_DATA_DIR ?? process.env.TOKEN_TRACKER_T3_DATA_DIR;
         const root = configured?.trim() || path.join(home, '.t3', 'userdata');
         const t3Directory = path.resolve(
           root === '~' ? home : root.startsWith('~/') ? path.join(home, root.slice(2)) : root,
         );
         inventoryRecords.push(
-          `t3:${t3Directory}:${options.t3Url ?? process.env.TOKEN_TRACKER_T3_URL ?? 'https://app.t3.codes'}`,
+          `t3:${t3Directory}:${options.t3Url ?? process.env.FORGE_T3_URL ?? process.env.TOKEN_TRACKER_T3_URL ?? 'https://app.t3.codes'}`,
         );
         for (const name of [
           'environment-id',

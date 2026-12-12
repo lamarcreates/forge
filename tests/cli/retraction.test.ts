@@ -31,7 +31,9 @@ const event = (id: string): UsageEvent => ({
 
 test('proved replay deletions retry after server acknowledgement, survive torn journals, and preserve archived history', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'token-tracker-retractions-'));
+  const previousForge = process.env.FORGE_CONFIG_DIR;
   const previous = process.env.TOKEN_TRACKER_CONFIG_DIR;
+  delete process.env.FORGE_CONFIG_DIR;
   process.env.TOKEN_TRACKER_CONFIG_DIR = join(directory, 'client');
   const secret = 'retraction-test-only-pairing-secret';
   const runtime = ManagedRuntime.make(
@@ -121,6 +123,8 @@ test('proved replay deletions retry after server acknowledgement, survive torn j
     expect(changedRecords([original], restarted)).toEqual([]);
   } finally {
     await runtime.dispose();
+    if (previousForge === undefined) delete process.env.FORGE_CONFIG_DIR;
+    else process.env.FORGE_CONFIG_DIR = previousForge;
     if (previous === undefined) delete process.env.TOKEN_TRACKER_CONFIG_DIR;
     else process.env.TOKEN_TRACKER_CONFIG_DIR = previous;
     await rm(directory, { recursive: true, force: true });

@@ -33,7 +33,7 @@ export const posixModes = process.platform !== 'win32';
 const parseJson = (text: string) =>
   Effect.try({
     try: (): unknown => JSON.parse(text),
-    catch: () => new CliFailure({ message: 'Invalid JSON in token-tracker configuration.' }),
+    catch: () => new CliFailure({ message: 'Invalid JSON in Forge configuration.' }),
   });
 
 export const readConnection = Effect.fn('cli.readConnection')(function* () {
