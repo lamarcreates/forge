@@ -11,7 +11,7 @@
     const mounted = mountEffectUi(
       container,
       GeneralPage,
-      { passcodeEnabled: Boolean(page.data.passcodeEnabled) },
+      { passcodeEnabled: Boolean(page.data.dashboardAuthenticated || page.data.passcodeEnabled) },
       TabAtomRegistryLayer,
       { key: 'settings-general' },
     );
@@ -21,7 +21,7 @@
 
 <div bind:this={container}>
   <h1 class="settings-title">General</h1>
-  {#if page.data.passcodeEnabled}
+  {#if page.data.dashboardAuthenticated || page.data.passcodeEnabled}
     <div class="settings-rows">
       <div class="settings-row">
         <div>

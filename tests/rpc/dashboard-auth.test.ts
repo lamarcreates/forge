@@ -150,3 +150,80 @@ test('collector-only requests cannot borrow a self-hosted browser pricing grant'
     await hub.dispose();
   }
 });
+
+test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to CollectorRpc while browser sessions unlock UsageRpc', async () => {
+  const hub = makeHubWebHandler(
+    sqlHubServices(pairingSecret).pipe(Layer.provide(SqliteClient.layer({ filename: ':memory:' }))),
+    { trustBrowser: true, autoRefreshPricing: false },
+  );
+  const { createDashboardHandle } = await import('../../src/lib/server/dashboard-handle');
+  const { openAuthStore } = await import('../../src/lib/server/forge/auth-store');
+  const store = openAuthStore({ databasePath: ':memory:' });
+  const handle = createDashboardHandle({
+    hasUsers: () => store.hasUsers(),
+    validateSession: (token) => store.validateSession(token),
+    authenticateApiKey: (key) => store.authenticateApiKey(key),
+  });
+
+  const rpcViaHandle = async (body: string, options: { cookie?: string; bearer?: string } = {}) => {
+    const headers = new Headers({
+      'content-type': 'application/ndjson',
+      origin: 'http://127.0.0.1:8787',
+    });
+    if (options.bearer) headers.set('authorization', `Bearer ${options.bearer}`);
+    const req = new Request('http://127.0.0.1:8787/rpc', { method: 'POST', headers, body });
+    const event = {
+      request: req,
+      url: new URL('http://127.0.0.1:8787/rpc'),
+      route: { id: '/rpc' },
+      locals: { passcodeEnabled: false, dashboardAuthenticated: false },
+      cookies: { get: (name: string) => (name === sessionCookie ? options.cookie : undefined) },
+      setHeaders: () => {},
+    } as unknown as Parameters<typeof handle>[0]['event'];
+
+    const res = await handle({
+      event,
+      resolve: (ev) => hub.handler(ev.request, !ev.locals.dashboardAuthenticated),
+    });
+    return res.text();
+  };
+
+  try {
+    const boot = await store.bootstrapAdmin({
+      username: 'admin',
+      email: 'admin@forge.test',
+      password: 'admin-password-123',
+    });
+    const { secretKey } = store.createApiKey({
+      name: 'agent-key',
+      scopes: ['admin'],
+      createdByUserId: boot.user.id,
+    });
+
+    const device = { id: 'forge-box', name: 'Forge Private Box', platform: 'linux' };
+    // Unauthenticated collector pairing & sync succeed via /collector.
+    const registered = await rpcViaHandle(message('RegisterDevice', { device, pairingSecret }));
+    const deviceToken = (JSON.parse(registered.trim()) as { exit?: { value?: { token?: string } } }).exit?.value?.token;
+    expect(typeof deviceToken).toBe('string');
+    expect(
+      await rpcViaHandle(
+        message('SyncUsage', { deviceId: device.id, token: deviceToken, batch: { device, events: [] } }),
+      ),
+    ).toContain('accepted');
+
+    // Unauthenticated & API-key-only POST /rpc cannot read dashboard GetDevices or borrow browser pricing grant.
+    expect(await rpcViaHandle(message('GetDevices'))).not.toContain('Forge Private Box');
+    expect(await rpcViaHandle(message('GetDevices'), { bearer: secretKey })).not.toContain('Forge Private Box');
+    expect(
+      await rpcViaHandle(message('SetPricingRule', { rule: { model: 'test', kind: 'free' }, adminSecret: '' }), {
+        bearer: secretKey,
+      }),
+    ).toContain('Unauthorized');
+
+    // Authenticated browser session unlocks dashboard UsageRpc.
+    expect(await rpcViaHandle(message('GetDevices'), { cookie: boot.token })).toContain('Forge Private Box');
+  } finally {
+    store.close();
+    await hub.dispose();
+  }
+});

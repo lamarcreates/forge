@@ -1,19 +1,31 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { FORGE_DASHBOARD_PASSCODE, TOKEN_TRACKER_DASHBOARD_PASSCODE } from '$app/env/private';
+import type { ForgeAuthProvider } from '../dashboard-handle';
+import { getAuthStore } from '../forge/auth-store';
 
 export const dashboardPasscode = (_event: RequestEvent) =>
   FORGE_DASHBOARD_PASSCODE ?? TOKEN_TRACKER_DASHBOARD_PASSCODE ?? null;
+
+export const dashboardAuth: ForgeAuthProvider = {
+  ensureReady: async () => {
+    await getAuthStore().ensureEnvAdmin();
+  },
+  hasUsers: () => getAuthStore().hasUsers(),
+  validateSession: (rawToken) => getAuthStore().validateSession(rawToken),
+  authenticateApiKey: (rawKey) => getAuthStore().authenticateApiKey(rawKey),
+};
 
 // Hooks import this module on every route. Opening settings or signing in must
 // not start the accounting hub (SQLite migrations, collectors, or view warmer).
 export const handleHubRequest = async ({ request, locals }: RequestEvent) => {
   const { handleRpcRequest } = await import('../rpc/server');
-  return handleRpcRequest(request, locals.passcodeEnabled && !locals.dashboardAuthenticated);
+  return handleRpcRequest(request, !locals.dashboardAuthenticated);
 };
 
-// Only a configured trace source starts the hub with the server; it pulls on a
-// timer. Otherwise the hub still starts on its first request, as above.
+// Seed an optional FORGE_ADMIN_* user idempotently on startup without starting
+// the heavy accounting hub unless a trace source is configured.
 export const startHub = async () => {
+  await getAuthStore().ensureEnvAdmin();
   if (!(process.env.FORGE_TRACES_URL ?? process.env.TOKEN_TRACKER_TRACES_URL)?.trim()) return;
   const { startRpcServer } = await import('../rpc/server');
   await startRpcServer();
@@ -22,7 +34,7 @@ export const startHub = async () => {
 // The Bun hub's GetPricingCatalog reads this same validated, revision-aware
 // file. Rendering the editor does not need a device identity or a usage DB.
 export const readPricingCatalog = async ({ request, locals }: RequestEvent) => {
-  if (locals.passcodeEnabled && !locals.dashboardAuthenticated) throw new Error('Sign in to access the dashboard.');
+  if (!locals.dashboardAuthenticated) throw new Error('Sign in to access the dashboard.');
   request.signal.throwIfAborted();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
   const read = async () => {

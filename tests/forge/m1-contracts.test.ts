@@ -562,7 +562,7 @@ test('POST /logout deletes forge-session with matching cookie attributes for pla
   expect(httpResult.calls).toEqual([
     {
       name: 'forge-session',
-      options: { path: '/', httpOnly: true, sameSite: 'strict', secure: false },
+      options: { path: '/', httpOnly: true, sameSite: 'lax', secure: false },
     },
   ]);
   expect(httpResult.thrown).toEqual({ status: 303, location: '/login' });
@@ -571,7 +571,7 @@ test('POST /logout deletes forge-session with matching cookie attributes for pla
   expect(httpsResult.calls).toEqual([
     {
       name: 'forge-session',
-      options: { path: '/', httpOnly: true, sameSite: 'strict', secure: true },
+      options: { path: '/', httpOnly: true, sameSite: 'lax', secure: true },
     },
   ]);
   expect(httpsResult.thrown).toEqual({ status: 303, location: '/login' });

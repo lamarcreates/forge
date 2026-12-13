@@ -3,6 +3,8 @@ import type { RequestEvent } from '@sveltejs/kit';
 export const dashboardPasscode = ({ platform }: { platform?: Pick<App.Platform, 'env'> }) =>
   platform?.env.FORGE_DASHBOARD_PASSCODE ?? platform?.env.TOKEN_TRACKER_DASHBOARD_PASSCODE ?? '';
 
+export const dashboardAuth = dashboardPasscode;
+
 // Cloudflare hub: the dashboard Worker forwards RPC, health, and downloads to
 // the Hub Worker, whose Durable Object owns the SQLite database.
 export const handleHubRequest = async ({

@@ -1,3 +1,154 @@
+.forge-auth {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+  background: var(--surface);
+}
+
+.forge-auth-card {
+  width: min(100%, 420px);
+  padding: 28px 26px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.forge-auth-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.forge-auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.forge-auth-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--accent);
+}
+
+.forge-auth-brand-name {
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.forge-auth-brand-dot {
+  color: var(--accent);
+}
+
+.forge-auth-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 4px 0 0;
+}
+
+.forge-auth-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.forge-auth-subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.forge-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.forge-auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.forge-auth-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.forge-auth-field input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.forge-auth-field input::placeholder {
+  color: var(--muted);
+}
+
+.forge-auth-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.forge-auth-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--status-offline) 45%, var(--border));
+  background: color-mix(in srgb, var(--status-offline) 12%, var(--surface));
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.forge-auth-submit {
+  width: 100%;
+  height: 42px;
+  margin-top: 4px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #08121c;
+  font-size: 14px;
+  font-weight: 650;
+  transition: opacity 0.14s ease;
+}
+
+.forge-auth-submit:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+@media (max-width: 480px) {
+  .forge-auth {
+    padding: 20px 14px;
+  }
+
+  .forge-auth-card {
+    padding: 22px 18px;
+  }
+}
+
+/* Legacy LoginPage.ts classes kept for compatibility */
 .login {
   min-height: 100svh;
   display: grid;

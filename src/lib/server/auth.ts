@@ -55,7 +55,24 @@ export const loginDestination = (value: string | null) => {
   )
     return '/';
   const destination = new URL(value, 'https://dashboard.invalid');
-  return destination.origin === 'https://dashboard.invalid' && !['/login', '/logout'].includes(destination.pathname)
+  return destination.origin === 'https://dashboard.invalid' &&
+    !['/login', '/logout', '/setup'].includes(destination.pathname)
     ? destination.pathname + destination.search + destination.hash
     : '/';
+};
+
+export const sessionCookieOptions = (url: URL, maxAge?: number) => ({
+  path: '/',
+  httpOnly: true,
+  sameSite: 'lax' as const,
+  secure: url.protocol === 'https:',
+  ...(maxAge !== undefined ? { maxAge } : {}),
+});
+
+export const parseBearerToken = (header: string | null): string | null => {
+  if (!header) return null;
+  const match = /^bearer\s+(\S+)$/i.exec(header.trim());
+  if (!match) return null;
+  const token = match[1];
+  return token.length > 0 && token.length <= 256 ? token : null;
 };

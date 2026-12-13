@@ -61,6 +61,22 @@
         </nav>
 
         <div class="forge-topbar-tools">
+          {#if data.user}
+            <a
+              class="forge-user-badge"
+              href="/settings/account"
+              aria-current={pathname === '/settings/account' ? 'page' : undefined}
+              aria-label="{data.user.displayName || data.user.username} ({data.user.role}) — Account settings"
+              title="{data.user.displayName || data.user.username} ({data.user.role})"
+            >
+              <span class="forge-user-avatar" aria-hidden="true">
+                {(data.user.displayName || data.user.username).slice(0, 1).toUpperCase()}
+              </span>
+              <span class="forge-user-name">{data.user.displayName || data.user.username}</span>
+              <span class="forge-user-role">{data.user.role}</span>
+            </a>
+          {/if}
+
           <div bind:this={themeEl} class="forge-theme-host">
             <div class="theme-toggle segmented" aria-label="Color theme">
               <button type="button" aria-label="System theme" aria-pressed="false" title="System theme">S</button>
@@ -71,7 +87,7 @@
             </div>
           </div>
 
-          {#if data.passcodeEnabled && data.dashboardAuthenticated}
+          {#if data.dashboardAuthenticated}
             <form method="POST" action="/logout" class="forge-signout-form">
               <button class="forge-signout" type="submit">Sign out</button>
             </form>
