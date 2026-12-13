@@ -24,6 +24,7 @@ import { traceSourceConfig } from '../../src/lib/server/traces/source';
 import { readT3Metadata } from '../../src/lib/server/usage/t3';
 import { releaseVersion } from '../../src/lib/shared/version';
 import { applyThemePreference, readStoredTheme } from '../../src/lib/ui/atoms';
+import { POST as logoutPost } from '../../src/routes/logout/+server';
 import { GET as usageRedirect } from '../../src/routes/usage/+server';
 
 const captureRedirect = async (url: string) => {
@@ -538,4 +539,40 @@ test('app.html inline theme bootstrap defaults corrupted localStorage values to 
   expect(runBootstrap('light', true)).toBe('light');
   expect(runBootstrap('system', false)).toBe('light');
   expect(runBootstrap('system', true)).toBe('dark');
+});
+
+test('POST /logout deletes forge-session with matching cookie attributes for plain HTTP and HTTPS', async () => {
+  const invokeLogout = async (requestUrl: string) => {
+    const calls: Array<{ name: string; options: Record<string, unknown> }> = [];
+    const cookies = {
+      delete: (name: string, options: Record<string, unknown>) => {
+        calls.push({ name, options });
+      },
+    };
+    let thrown: { status?: number; location?: string } | undefined;
+    try {
+      await logoutPost({ cookies, url: new URL(requestUrl) } as unknown as Parameters<typeof logoutPost>[0]);
+    } catch (error) {
+      thrown = error as { status?: number; location?: string };
+    }
+    return { calls, thrown };
+  };
+
+  const httpResult = await invokeLogout('http://forge.lan:8787/logout');
+  expect(httpResult.calls).toEqual([
+    {
+      name: 'forge-session',
+      options: { path: '/', httpOnly: true, sameSite: 'strict', secure: false },
+    },
+  ]);
+  expect(httpResult.thrown).toEqual({ status: 303, location: '/login' });
+
+  const httpsResult = await invokeLogout('https://forge.example.test/logout');
+  expect(httpsResult.calls).toEqual([
+    {
+      name: 'forge-session',
+      options: { path: '/', httpOnly: true, sameSite: 'strict', secure: true },
+    },
+  ]);
+  expect(httpsResult.thrown).toEqual({ status: 303, location: '/login' });
 });
