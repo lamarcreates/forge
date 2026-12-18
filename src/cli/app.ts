@@ -7,9 +7,12 @@ import { getLocalDevice } from '../lib/server/rpc/identity';
 import { buildDashboard, collectUsage, resolveRepository } from '../lib/server/usage';
 import { resolveDisplayModel } from '../lib/server/usage/pricing';
 import { loadPricing } from '../lib/server/usage/pricing-runtime';
+import { agent } from './agent';
 import { cursor } from './cursor';
+import { queue } from './queue';
 import { formatReport } from './report';
 import { compiledBinary, installSchedule, removeSchedule } from './scheduler';
+import { seed } from './seed';
 import {
   CliFailure,
   type Connection,
@@ -18,7 +21,9 @@ import {
   readConnection,
   writePrivateJson,
 } from './state';
+import { subs } from './subs';
 import { reportedDevice, syncOnce, watchSync } from './sync';
+import { worker } from './worker';
 
 const truth = (name: string, fallback = false) => Flag.Boolean(name).pipe(Flag.withDefault(fallback));
 const optionalString = (name: string) => Flag.String(name).pipe(Flag.optional);
@@ -327,5 +332,5 @@ export const cli = makeCheckCommand('forge').pipe(
   Command.withDescription(
     'Forge fleet control and token usage for Claude Code, Codex, Pi, Grok Build, Muse, Cursor, and Antigravity.',
   ),
-  Command.withSubcommands([check, connect, sync, status, disconnect, serve, cursor]),
+  Command.withSubcommands([check, connect, sync, status, disconnect, serve, cursor, agent, worker, queue, subs, seed]),
 );
