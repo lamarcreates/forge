@@ -539,4 +539,214 @@ describe('Forge M3 REST API routes RBAC, scopes, machine-bound keys & health', (
     );
     expect(rightClaim.status).toBe(200);
   });
+
+  test('enforces machine-bound API key ownership on POST/PATCH /api/workloads, agent workloads/heartbeat, and job lease actions', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+    const boxAKey = makeApiKeyLocals(['telemetry:write', 'workloads:write', 'jobs:worker'], 'box-a');
+    const boxBKey = makeApiKeyLocals(['telemetry:write', 'workloads:write', 'jobs:worker'], 'box-b');
+
+    // Register box-a and box-b (low CPU, healthy storage)
+    await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          ...validHeartbeat('box-a'),
+          cpuPercent: 10,
+          storage: [{ mountPoint: '/', totalBytes: 10_000, usedBytes: 2_000, availableBytes: 8_000 }],
+        },
+      }),
+    );
+    await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          ...validHeartbeat('box-b'),
+          cpuPercent: 10,
+          storage: [{ mountPoint: '/', totalBytes: 10_000, usedBytes: 2_000, availableBytes: 8_000 }],
+        },
+      }),
+    );
+
+    // 1. POST /api/workloads: box-a key rejected on box-b (403), allowed on box-a (201)
+    const crossCreate = await workloadsPost(
+      makeEvent<typeof workloadsPost>(boxAKey, '/api/workloads', {
+        method: 'POST',
+        body: { machineId: 'box-b', title: 'Bypass Attempt' },
+      }),
+    );
+    expect(crossCreate.status).toBe(403);
+    expect(((await crossCreate.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+    const ownCreate = await workloadsPost(
+      makeEvent<typeof workloadsPost>(boxAKey, '/api/workloads', {
+        method: 'POST',
+        body: { id: 'wl-box-a', machineId: 'box-a', title: 'Legit A', status: 'running' },
+      }),
+    );
+    expect(ownCreate.status).toBe(201);
+
+    // Create a workload on box-b as box-b
+    const boxBCreate = await workloadsPost(
+      makeEvent<typeof workloadsPost>(boxBKey, '/api/workloads', {
+        method: 'POST',
+        body: { id: 'wl-box-b', machineId: 'box-b', title: 'Legit B', status: 'running' },
+      }),
+    );
+    expect(boxBCreate.status).toBe(201);
+
+    // 2. PATCH /api/workloads/[id]: box-a key rejected on box-b workload (403), 404 on missing, 200 on own
+    const crossPatch = await workloadPatch(
+      makeEvent<typeof workloadPatch>(boxAKey, '/api/workloads/wl-box-b', {
+        method: 'PATCH',
+        params: { id: 'wl-box-b' },
+        body: { title: 'Tampered B' },
+      }),
+    );
+    expect(crossPatch.status).toBe(403);
+
+    const missingPatch = await workloadPatch(
+      makeEvent<typeof workloadPatch>(boxAKey, '/api/workloads/does-not-exist', {
+        method: 'PATCH',
+        params: { id: 'does-not-exist' },
+        body: { title: 'Missing' },
+      }),
+    );
+    expect(missingPatch.status).toBe(404);
+
+    const ownPatch = await workloadPatch(
+      makeEvent<typeof workloadPatch>(boxAKey, '/api/workloads/wl-box-a', {
+        method: 'PATCH',
+        params: { id: 'wl-box-a' },
+        body: { progressPercent: 50 },
+      }),
+    );
+    expect(ownPatch.status).toBe(200);
+
+    // 3. Cross-machine hijack via POST /api/agent/workloads & bundled heartbeat -> 403
+    const agentHijack = await agentWorkloadsPost(
+      makeEvent<typeof agentWorkloadsPost>(boxAKey, '/api/agent/workloads', {
+        method: 'POST',
+        body: {
+          machineId: 'box-a',
+          workloads: [{ id: 'wl-box-b', title: 'Hijacked via agent/workloads', status: 'failed' }],
+        },
+      }),
+    );
+    expect(agentHijack.status).toBe(403);
+
+    const hbHijack = await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(boxAKey, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          ...validHeartbeat('box-a'),
+          workloads: [{ id: 'wl-box-b', title: 'Hijacked via heartbeat', status: 'failed' }],
+        },
+      }),
+    );
+    expect(hbHijack.status).toBe(403);
+
+    // 4. Enqueue & claim a job on box-b; box-a key cannot overwrite mirrored job-* OR tamper with box-b's lease!
+    const enqRes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Box B Exclusive Job', type: 'echo', targetMachineId: 'box-b' },
+      }),
+    );
+    expect(enqRes.status).toBe(201);
+
+    const claimRes = await jobClaimPost(
+      makeEvent<typeof jobClaimPost>(boxBKey, '/api/jobs/claim', {
+        method: 'POST',
+        body: { machineId: 'box-b', workerId: 'worker-b' },
+      }),
+    );
+    expect(claimRes.status).toBe(200);
+    const claimedJob = ((await claimRes.json()) as { job: { id: string; leaseToken: string } }).job;
+    expect(claimedJob).not.toBeNull();
+    const mirroredId = `job-${claimedJob.id}`;
+
+    // Agent cannot overwrite mirrored job-* workload -> 409 CONFLICT
+    const mirrorOverwrite = await agentWorkloadsPost(
+      makeEvent<typeof agentWorkloadsPost>(boxAKey, '/api/agent/workloads', {
+        method: 'POST',
+        body: {
+          machineId: 'box-a',
+          workloads: [{ id: mirroredId, title: 'Corrupted Mirror', status: 'cancelled' }],
+        },
+      }),
+    );
+    expect(mirrorOverwrite.status).toBe(409);
+
+    // Non-admin API key cannot PATCH mirrored job-* even on own machine -> 409 CONFLICT
+    const mirrorPatchOwn = await workloadPatch(
+      makeEvent<typeof workloadPatch>(boxBKey, `/api/workloads/${mirroredId}`, {
+        method: 'PATCH',
+        params: { id: mirroredId },
+        body: { status: 'cancelled' },
+      }),
+    );
+    expect(mirrorPatchOwn.status).toBe(409);
+
+    // box-a key rejected (403) on heartbeat, fail, and complete of box-b's leased job even with valid leaseToken!
+    const crossJobHb = await jobHeartbeatPost(
+      makeEvent<typeof jobHeartbeatPost>(boxAKey, `/api/jobs/${claimedJob.id}/heartbeat`, {
+        method: 'POST',
+        params: { id: claimedJob.id },
+        body: { leaseToken: claimedJob.leaseToken, progressPercent: 50 },
+      }),
+    );
+    expect(crossJobHb.status).toBe(403);
+
+    const crossJobFail = await jobFailPost(
+      makeEvent<typeof jobFailPost>(boxAKey, `/api/jobs/${claimedJob.id}/fail`, {
+        method: 'POST',
+        params: { id: claimedJob.id },
+        body: { leaseToken: claimedJob.leaseToken, errorMessage: 'spoofed' },
+      }),
+    );
+    expect(crossJobFail.status).toBe(403);
+
+    const crossJobComplete = await jobCompletePost(
+      makeEvent<typeof jobCompletePost>(boxAKey, `/api/jobs/${claimedJob.id}/complete`, {
+        method: 'POST',
+        params: { id: claimedJob.id },
+        body: { leaseToken: claimedJob.leaseToken, result: { stolen: true } },
+      }),
+    );
+    expect(crossJobComplete.status).toBe(403);
+
+    // box-b key succeeds on its own lease
+    const ownJobHb = await jobHeartbeatPost(
+      makeEvent<typeof jobHeartbeatPost>(boxBKey, `/api/jobs/${claimedJob.id}/heartbeat`, {
+        method: 'POST',
+        params: { id: claimedJob.id },
+        body: { leaseToken: claimedJob.leaseToken, progressPercent: 75 },
+      }),
+    );
+    expect(ownJobHb.status).toBe(200);
+
+    // 5. Consistent effectiveStatus='busy' across /api/machines, /api/storage, /api/queue/stats for low-CPU box-a
+    const mRes = await machinesGet(makeEvent<typeof machinesGet>(adminLocals, '/api/machines'));
+    const sRes = await storageGet(makeEvent<typeof storageGet>(adminLocals, '/api/storage'));
+    const qRes = await queueStatsGet(makeEvent<typeof queueStatsGet>(adminLocals, '/api/queue/stats'));
+    const mBoxA = ((await mRes.json()) as { machines: { id: string; effectiveStatus: string }[] }).machines.find(
+      (m) => m.id === 'box-a',
+    );
+    const sBoxA = ((await sRes.json()) as { machines: { machineId: string; effectiveStatus: string }[] }).machines.find(
+      (m) => m.machineId === 'box-a',
+    );
+    const qBoxA = ((await qRes.json()) as { machines: { machineId: string; effectiveStatus: string }[] }).machines.find(
+      (m) => m.machineId === 'box-a',
+    );
+    expect(mBoxA?.effectiveStatus).toBe('busy');
+    expect(sBoxA?.effectiveStatus).toBe('busy');
+    expect(qBoxA?.effectiveStatus).toBe('busy');
+
+    // 6. Strict ?page=1abc returns 400 INVALID_INPUT
+    const badWlPage = await workloadsGet(makeEvent<typeof workloadsGet>(adminLocals, '/api/workloads?page=1abc'));
+    expect(badWlPage.status).toBe(400);
+    const badJobPage = await jobsGet(makeEvent<typeof jobsGet>(adminLocals, '/api/jobs?page=1abc'));
+    expect(badJobPage.status).toBe(400);
+  });
 });

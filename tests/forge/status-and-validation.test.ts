@@ -18,6 +18,7 @@ import {
 import {
   ForgeStoreError,
   capLogTail,
+  parsePagination,
   validateHeartbeatBody,
   validateJobCreateBody,
   validateSubscriptionCreateBody,
@@ -69,6 +70,79 @@ describe('Forge status & staleness engine', () => {
     expect(s121.effectiveStatus).toBe('offline');
     expect(s121.staleSeconds).toBe(121);
     expect(s121.isOnline).toBe(false);
+  });
+
+  test('exact-millisecond staleness boundaries for short (2s/4s) and default (60s/120s) thresholds', () => {
+    const base = {
+      reportedStatus: 'online' as const,
+      draining: false,
+      cpuPercent: 10,
+      memoryUsedBytes: 1_000,
+      memoryTotalBytes: 16_000,
+      activeWorkloadsCount: 0,
+      runningJobsCount: 0,
+      hasCriticalDisk: false,
+    };
+    const atMsAgo = (ms: number) => new Date(baseNowMs - ms).toISOString();
+
+    const shortConfig = { heartbeatStaleSeconds: 2, heartbeatOfflineSeconds: 4 };
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(0) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'idle',
+      isOnline: true,
+      staleSeconds: 0,
+    });
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(1_999) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'idle',
+      isOnline: true,
+      staleSeconds: 1,
+    });
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(2_000) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'degraded',
+      isOnline: true,
+      staleSeconds: 2,
+    });
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(4_000) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'degraded',
+      isOnline: true,
+      staleSeconds: 4,
+    });
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(4_001) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'offline',
+      isOnline: false,
+      staleSeconds: 4,
+    });
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(4_610) }, shortConfig, baseNowMs)).toMatchObject({
+      effectiveStatus: 'offline',
+      isOnline: false,
+      staleSeconds: 4,
+    });
+
+    // Default 60s/120s exact millisecond edges
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(59_999) }, defaultConfig, baseNowMs)).toMatchObject(
+      {
+        effectiveStatus: 'idle',
+        isOnline: true,
+      },
+    );
+    expect(computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(60_000) }, defaultConfig, baseNowMs)).toMatchObject(
+      {
+        effectiveStatus: 'degraded',
+        isOnline: true,
+      },
+    );
+    expect(
+      computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(120_000) }, defaultConfig, baseNowMs),
+    ).toMatchObject({
+      effectiveStatus: 'degraded',
+      isOnline: true,
+    });
+    expect(
+      computeMachineStatus({ ...base, lastHeartbeatAt: atMsAgo(120_001) }, defaultConfig, baseNowMs),
+    ).toMatchObject({
+      effectiveStatus: 'offline',
+      isOnline: false,
+      staleSeconds: 120,
+    });
   });
 
   test('effective status precedence: offline > degraded > busy > idle with orthogonal draining', () => {
@@ -362,5 +436,25 @@ describe('Forge validation & runtime config', () => {
     expect(custom.storageWarnPercent).toBe(85);
     expect(custom.storageCritPercent).toBe(85);
     expect(custom.jobLeaseSeconds).toBe(120);
+  });
+
+  test('parsePagination rejects non-numeric suffixes and invalid numbers with 400 INVALID_INPUT', () => {
+    expect(parsePagination(new URL('http://127.0.0.1:8787/api/workloads'))).toEqual({ page: 1, limit: 50 });
+    expect(parsePagination(new URL('http://127.0.0.1:8787/api/workloads?page=2&limit=25'))).toEqual({
+      page: 2,
+      limit: 25,
+    });
+
+    for (const query of ['?page=1abc', '?limit=10px', '?page=-1', '?page=0', '?limit=0', '?limit=999']) {
+      let caught: unknown;
+      try {
+        parsePagination(new URL(`http://127.0.0.1:8787/api/workloads${query}`));
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ForgeStoreError);
+      expect((caught as ForgeStoreError).status).toBe(400);
+      expect((caught as ForgeStoreError).code).toBe('INVALID_INPUT');
+    }
   });
 });

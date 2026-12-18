@@ -313,4 +313,156 @@ describe('Forge T3-style Subscription Usage & Quotas (F35)', () => {
       forgeStore.close();
     }
   });
+
+  test('31-day monthly plan with explicit resetAt on 1st of next month avoids window inversion', async () => {
+    const dir = await makeTempDir();
+    const forgeStore = openForgeStore({ dataDirectory: dir });
+    const rpcRuntime = ManagedRuntime.make(
+      usageStoreLayer({ dataDirectory: dir, pairingSecret: 'test-31day-pairing-secret' }),
+    );
+    try {
+      // Jan 1 (31-day month): resetAt = Feb 1 is 31 days ahead (> 30-day windowSeconds = 2_592_000)
+      const jan1NoonMs = Date.parse('2026-01-01T12:00:00.000Z');
+      const jan1MorningIso = '2026-01-01T08:00:00.000Z';
+      const feb1Iso = '2026-02-01T00:00:00.000Z';
+
+      await rpcRuntime.runPromise(
+        Effect.gen(function* () {
+          const usageStore = yield* UsageStore;
+          const dev = yield* usageStore.registerDevice('test-31day-pairing-secret', {
+            id: 'dev-jan1',
+            name: 'Dev Jan1',
+            platform: 'linux',
+            collectorVersion: '0.4.1',
+          });
+          yield* usageStore.syncUsage(dev.device.id, dev.token, {
+            device: { id: 'dev-jan1', name: 'Dev Jan1', platform: 'linux', collectorVersion: '0.4.1' },
+            events: [
+              {
+                id: 'evt-jan1',
+                timestamp: jan1MorningIso,
+                harness: 'claude',
+                model: 'claude-sonnet-4-6',
+                project: '/work',
+                repository: null,
+                sessionId: 's-jan1',
+                inputTokens: 1000,
+                outputTokens: 500,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                costUsd: 12.5,
+                costKnown: true,
+              },
+            ],
+            sources: [],
+            pricingUpdatedAt: '',
+          });
+        }),
+      );
+
+      // 1. Live usage_events counted on Jan 1 (windowStartMs = Jan 1 00:00Z <= nowMs)
+      const liveMonthly = forgeStore.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Claude Monthly Live',
+          harness: 'claude',
+          billingCycle: 'monthly',
+          resetAt: feb1Iso,
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+          monthlyPriceUsd: 20,
+        },
+        jan1NoonMs,
+      );
+      expect(liveMonthly.primaryWindow.source).toBe('usage_events');
+      expect(liveMonthly.primaryWindow.used).toBe(12.5);
+      expect(liveMonthly.primaryWindow.resetAt).toBe(feb1Iso);
+
+      // 2. Fresh override set on Jan 1 stays source='override' (not falsely marked stale)
+      const overriddenMonthly = forgeStore.createSubscription(
+        {
+          provider: 'openai',
+          planName: 'Codex Monthly Override',
+          harness: 'codex',
+          billingCycle: 'monthly',
+          resetAt: feb1Iso,
+          quotaUnit: 'usd',
+          quotaLimit: 200,
+          overrideUsed: 42,
+        },
+        jan1NoonMs,
+      );
+      expect(overriddenMonthly.primaryWindow.source).toBe('override');
+      expect(overriddenMonthly.primaryWindow.used).toBe(42);
+      expect(overriddenMonthly.primaryWindow.resetAt).toBe(feb1Iso);
+    } finally {
+      await rpcRuntime.dispose();
+      forgeStore.close();
+    }
+  });
+
+  test('partial override update clears stale untouched window instead of resurrecting it, and snapshot matches unique non-empty accountLabel', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const t0 = Date.parse('2026-12-01T00:00:00.000Z');
+      const sub = store.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Claude Max',
+          accountLabel: 'work@acme.dev',
+          harness: 'claude',
+          billingCycle: 'rolling_5h',
+          quotaUnit: 'usd',
+          quotaLimit: 50,
+          overrideUsed: 30,
+          secondaryWindowLabel: 'Weekly',
+          secondaryWindowSeconds: 604_800,
+          secondaryQuotaLimit: 200,
+          secondaryOverrideUsed: 120,
+        },
+        t0,
+      );
+
+      expect(sub.primaryWindow.source).toBe('override');
+      expect(sub.secondaryWindow!.source).toBe('override');
+
+      // Advance +10h: primary (5h) override is STALE; secondary (7d) override is still FRESH.
+      // Patch ONLY secondaryOverrideUsed -> primary stale override must be cleared, NOT resurrected!
+      const t1 = t0 + 10 * 3600_000;
+      const afterSecondaryPatch = store.updateSubscription(sub.id, { secondaryOverrideUsed: 140 }, t1);
+      expect(afterSecondaryPatch.secondaryWindow!.source).toBe('override');
+      expect(afterSecondaryPatch.secondaryWindow!.used).toBe(140);
+      expect(afterSecondaryPatch.primaryWindow.source).toBe('usage_events');
+      expect(afterSecondaryPatch.primaryWindow.used).toBe(0);
+
+      // Advance +10 days past t1: secondary (7d) override is now STALE.
+      // Push snapshot omitting both id & accountLabel, supplying ONLY primaryUsed ->
+      // matches unique (anthropic, claude) row with non-empty accountLabel AND clears stale secondary override!
+      const t2 = t1 + 10 * 86_400_000;
+      const snap = store.upsertSubscriptionSnapshots(
+        [
+          {
+            provider: 'anthropic',
+            harness: 'claude',
+            primaryUsed: 18,
+          },
+        ],
+        t2,
+      );
+      expect(snap.updatedCount).toBe(1);
+      expect(snap.subscriptions[0]!.id).toBe(sub.id);
+      expect(snap.subscriptions[0]!.accountLabel).toBe('work@acme.dev');
+      expect(snap.subscriptions[0]!.primaryWindow.source).toBe('override');
+      expect(snap.subscriptions[0]!.primaryWindow.used).toBe(18);
+      expect(snap.subscriptions[0]!.secondaryWindow!.source).toBe('usage_events');
+      expect(snap.subscriptions[0]!.secondaryWindow!.used).toBe(0);
+
+      // Total active subscriptions remains 1 (no duplicate created)
+      expect(store.listSubscriptions({}, t2).subscriptions).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
 });

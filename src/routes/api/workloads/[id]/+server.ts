@@ -2,7 +2,11 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-guard';
 import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
-import { handleForgeStoreError, validateWorkloadPatchBody } from '#lib/server/forge/validation';
+import {
+  getBoundApiKeyMachineId,
+  handleForgeStoreError,
+  validateWorkloadPatchBody,
+} from '#lib/server/forge/validation';
 
 export const GET: RequestHandler = ({ locals, params }) => {
   const auth = requireSessionOrApiKey(locals, {
@@ -37,7 +41,12 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 
   try {
     const patch = validateWorkloadPatchBody(parsed.body);
-    const workload = getForgeStore().updateWorkload(id, patch);
+    const allowedMachineId = getBoundApiKeyMachineId(auth);
+    const rejectMirroredJob = auth.authMethod === 'api_key' && !auth.apiKey.scopes.includes('admin');
+    const workload = getForgeStore().updateWorkload(id, patch, undefined, {
+      allowedMachineId,
+      rejectMirroredJob,
+    });
     return json({ workload }, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);

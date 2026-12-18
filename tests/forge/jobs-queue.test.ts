@@ -304,4 +304,31 @@ describe('Forge distributed job queue & atomic leasing', () => {
       store.close();
     }
   });
+
+  test('retryJob reclaims an expired lease eligible for dead_letter so it can be retried directly', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      registerMachine(store, 'm-retry', { maxConcurrency: 2 }, nowMs);
+
+      const job = store.enqueueJob({ title: 'Expire Then Retry', type: 'echo', maxRetries: 1 }, 'admin', nowMs);
+      const claimed = store.claimJob({ machineId: 'm-retry', workerId: 'w1', leaseSeconds: 10 }, nowMs);
+      expect(claimed?.id).toBe(job.id);
+      expect(claimed?.attempts).toBe(1);
+
+      // Without calling any read/claim first, invoke retryJob after lease expires (> 10s).
+      // retryJob must reclaim expired lease (attempts 1 >= maxRetries 1 -> dead_letter) and requeue it!
+      const retried = store.retryJob(job.id, 'admin', nowMs + 15_000);
+      expect(retried.status).toBe('queued');
+      expect(retried.attempts).toBe(0);
+      expect(retried.assignedMachineId).toBeNull();
+
+      const detail = store.getJobDetail(job.id, nowMs + 15_000);
+      expect(detail.events.map((e) => e.eventType)).toContain('dead_lettered');
+      expect(detail.events.map((e) => e.eventType)).toContain('retried');
+    } finally {
+      store.close();
+    }
+  });
 });

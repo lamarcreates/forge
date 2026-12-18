@@ -2,7 +2,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-guard';
 import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
-import { handleForgeStoreError, validateJobCompleteBody } from '#lib/server/forge/validation';
+import { getBoundApiKeyMachineId, handleForgeStoreError, validateJobCompleteBody } from '#lib/server/forge/validation';
 
 export const POST: RequestHandler = async ({ locals, params, request }) => {
   const auth = requireSessionOrApiKey(locals, {
@@ -19,7 +19,9 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 
   try {
     const input = validateJobCompleteBody(parsed.body);
-    const job = getForgeStore().completeJob(id, input);
+    const job = getForgeStore().completeJob(id, input, undefined, {
+      allowedMachineId: getBoundApiKeyMachineId(auth),
+    });
     return json({ job }, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);

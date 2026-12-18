@@ -58,14 +58,13 @@ export const computeMachineStatus = (
   nowMs: number = Date.now(),
 ): ComputedMachineStatus => {
   const lastMs = Date.parse(input.lastHeartbeatAt);
-  const staleSeconds = Number.isFinite(lastMs)
-    ? Math.max(0, Math.floor((nowMs - lastMs) / 1000))
-    : config.heartbeatOfflineSeconds + 1;
+  const elapsedMs = Number.isFinite(lastMs) ? Math.max(0, nowMs - lastMs) : (config.heartbeatOfflineSeconds + 1) * 1000;
+  const staleSeconds = Math.floor(elapsedMs / 1000);
 
   const memoryPercent = computeStorageUtilization(input.memoryUsedBytes, input.memoryTotalBytes);
   const draining = input.draining || input.reportedStatus === 'draining';
 
-  if (staleSeconds > config.heartbeatOfflineSeconds) {
+  if (elapsedMs > config.heartbeatOfflineSeconds * 1000) {
     return {
       effectiveStatus: 'offline',
       staleSeconds,
@@ -76,7 +75,7 @@ export const computeMachineStatus = (
   }
 
   if (
-    staleSeconds >= config.heartbeatStaleSeconds ||
+    elapsedMs >= config.heartbeatStaleSeconds * 1000 ||
     input.reportedStatus === 'degraded' ||
     input.cpuPercent >= 95 ||
     memoryPercent >= 95 ||

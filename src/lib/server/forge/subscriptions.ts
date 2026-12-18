@@ -134,8 +134,26 @@ const resolveWindowBounds = (
         const periods = Math.floor((nowMs - resetMs) / windowMs) + 1;
         resetMs += periods * windowMs;
       }
+      let windowStartMs = resetMs - windowMs;
+      if (windowStartMs > nowMs) {
+        if (cycle === 'monthly') {
+          const r = new Date(resetMs);
+          const calendarStartMs = Date.UTC(
+            r.getUTCFullYear(),
+            r.getUTCMonth() - 1,
+            r.getUTCDate(),
+            r.getUTCHours(),
+            r.getUTCMinutes(),
+            r.getUTCSeconds(),
+            r.getUTCMilliseconds(),
+          );
+          windowStartMs = calendarStartMs <= nowMs ? calendarStartMs : nowMs - windowMs;
+        } else {
+          windowStartMs = nowMs - windowMs;
+        }
+      }
       return {
-        windowStartMs: resetMs - windowMs,
+        windowStartMs,
         resetMs,
         isRollingUnanchored: false,
       };
@@ -582,13 +600,56 @@ export const updateSubscription = (
     );
   }
 
-  const nextOverrideUsed = patch.overrideUsed !== undefined ? patch.overrideUsed : existing.override_used;
-  const nextSecondaryOverrideUsed =
+  const nextResetAt = patch.resetAt !== undefined ? patch.resetAt : existing.reset_at;
+  const nextSecondaryResetAt =
+    patch.secondaryResetAt !== undefined ? patch.secondaryResetAt : existing.secondary_reset_at;
+
+  let nextOverrideUsed = patch.overrideUsed !== undefined ? patch.overrideUsed : existing.override_used;
+  let nextSecondaryOverrideUsed =
     patch.secondaryOverrideUsed !== undefined ? patch.secondaryOverrideUsed : existing.secondary_override_used;
 
   let nextOverrideUpdatedAt = existing.override_updated_at;
-  if (patch.overrideUsed !== undefined || patch.secondaryOverrideUsed !== undefined) {
-    nextOverrideUpdatedAt = nextOverrideUsed !== null || nextSecondaryOverrideUsed !== null ? nowIso : null;
+  const primaryProvided = patch.overrideUsed !== undefined;
+  const secondaryProvided = patch.secondaryOverrideUsed !== undefined;
+  if (primaryProvided || secondaryProvided) {
+    const willBumpTimestamp =
+      (primaryProvided && nextOverrideUsed !== null) || (secondaryProvided && nextSecondaryOverrideUsed !== null);
+
+    if (willBumpTimestamp) {
+      if (!primaryProvided && nextOverrideUsed !== null) {
+        const primaryBounds = resolveWindowBounds(nextBillingCycle, nextWindowSeconds, nextResetAt, nowMs);
+        if (
+          !isOverrideFresh(existing.override_used, existing.override_updated_at, primaryBounds.windowStartMs, nowMs)
+        ) {
+          nextOverrideUsed = null;
+        }
+      }
+      if (!secondaryProvided && nextSecondaryOverrideUsed !== null) {
+        if (nextSecondaryWindowSeconds === null) {
+          nextSecondaryOverrideUsed = null;
+        } else {
+          const secondaryBounds = resolveWindowBounds(
+            'secondary',
+            nextSecondaryWindowSeconds,
+            nextSecondaryResetAt,
+            nowMs,
+          );
+          if (
+            !isOverrideFresh(
+              existing.secondary_override_used,
+              existing.override_updated_at,
+              secondaryBounds.windowStartMs,
+              nowMs,
+            )
+          ) {
+            nextSecondaryOverrideUsed = null;
+          }
+        }
+      }
+      nextOverrideUpdatedAt = nowIso;
+    } else if (nextOverrideUsed === null && nextSecondaryOverrideUsed === null) {
+      nextOverrideUpdatedAt = null;
+    }
   }
 
   db.query(
@@ -620,7 +681,7 @@ export const updateSubscription = (
     patch.harness ?? existing.harness,
     nextBillingCycle,
     nextWindowSeconds,
-    patch.resetAt !== undefined ? patch.resetAt : existing.reset_at,
+    nextResetAt,
     patch.quotaUnit ?? existing.quota_unit,
     patch.quotaLimit ?? existing.quota_limit,
     patch.monthlyPriceUsd ?? existing.monthly_price_usd,
@@ -630,7 +691,7 @@ export const updateSubscription = (
     nextSecondaryWindowSeconds,
     nextSecondaryQuotaLimit,
     nextSecondaryOverrideUsed,
-    patch.secondaryResetAt !== undefined ? patch.secondaryResetAt : existing.secondary_reset_at,
+    nextSecondaryResetAt,
     patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled,
     nowIso,
     id,
@@ -676,13 +737,24 @@ export const upsertSubscriptionSnapshots = (
         )
         .get(snapshot.provider, snapshot.harness, accountLabel);
     }
+    if (!existing && !snapshot.id && snapshot.accountLabel === undefined) {
+      const matches = db
+        .query<SubscriptionRow, [string, string]>(
+          `SELECT * FROM subscriptions
+           WHERE LOWER(provider) = LOWER(?)
+             AND LOWER(harness) = LOWER(?)
+           LIMIT 2`,
+        )
+        .all(snapshot.provider, snapshot.harness);
+      if (matches.length === 1) {
+        existing = matches[0]!;
+      }
+    }
 
     if (existing) {
       const nextPlanName = snapshot.planName ?? existing.plan_name;
       const nextQuotaLimit = snapshot.primaryLimit ?? existing.quota_limit;
       const nextResetAt = snapshot.primaryResetAt !== undefined ? snapshot.primaryResetAt : existing.reset_at;
-      const nextSecondaryOverrideUsed =
-        snapshot.secondaryUsed !== undefined ? snapshot.secondaryUsed : existing.secondary_override_used;
       const hasSecondaryInput =
         (snapshot.secondaryUsed !== undefined && snapshot.secondaryUsed !== null) ||
         (snapshot.secondaryLimit !== undefined && snapshot.secondaryLimit !== null);
@@ -694,6 +766,31 @@ export const upsertSubscriptionSnapshots = (
         nextSecondaryLimit !== null ? (existing.secondary_window_seconds ?? 604_800) : null;
       const nextSecondaryResetAt =
         snapshot.secondaryResetAt !== undefined ? snapshot.secondaryResetAt : existing.secondary_reset_at;
+
+      let nextSecondaryOverrideUsed =
+        snapshot.secondaryUsed !== undefined ? snapshot.secondaryUsed : existing.secondary_override_used;
+      if (snapshot.secondaryUsed === undefined && existing.secondary_override_used !== null) {
+        if (nextSecondaryWindowSeconds === null) {
+          nextSecondaryOverrideUsed = null;
+        } else {
+          const secondaryBounds = resolveWindowBounds(
+            'secondary',
+            nextSecondaryWindowSeconds,
+            nextSecondaryResetAt,
+            nowMs,
+          );
+          if (
+            !isOverrideFresh(
+              existing.secondary_override_used,
+              existing.override_updated_at,
+              secondaryBounds.windowStartMs,
+              nowMs,
+            )
+          ) {
+            nextSecondaryOverrideUsed = null;
+          }
+        }
+      }
 
       db.query(
         `UPDATE subscriptions

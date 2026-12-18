@@ -76,6 +76,17 @@ import { ForgeStoreError, capLogTail, serializeAndValidateJsonBytes } from './va
 
 const BUSY_RETRY_MS = 5_000;
 
+const escapeLikePattern = (value: string): string => value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+
+export interface WorkloadMutationOptions {
+  readonly allowedMachineId?: string | null | undefined;
+  readonly rejectMirroredJob?: boolean | undefined;
+}
+
+export interface JobLeaseAuthOptions {
+  readonly allowedMachineId?: string | null | undefined;
+}
+
 export interface ForgeStoreOptions {
   readonly databasePath?: string | undefined;
   readonly dataDirectory?: string | undefined;
@@ -713,15 +724,20 @@ export interface ForgeStore {
   createWorkload: (input: WorkloadCreateInput, nowMs?: number) => Workload;
   listWorkloads: (filters?: WorkloadListFilters) => WorkloadListResponse;
   getWorkload: (id: string) => Workload;
-  updateWorkload: (id: string, patch: WorkloadPatchInput, nowMs?: number) => Workload;
+  updateWorkload: (
+    id: string,
+    patch: WorkloadPatchInput,
+    nowMs?: number,
+    options?: WorkloadMutationOptions,
+  ) => Workload;
 
   enqueueJob: (input: ForgeJobCreateInput, createdBy?: string | null, nowMs?: number) => ForgeJob;
   listJobs: (filters?: JobListFilters, nowMs?: number) => ForgeJobListResponse;
   getJobDetail: (id: string, nowMs?: number) => ForgeJobDetailResponse;
   claimJob: (input: ForgeJobClaimInput, nowMs?: number) => ClaimedForgeJob | null;
-  heartbeatJob: (id: string, input: ForgeJobHeartbeatInput, nowMs?: number) => ForgeJob;
-  completeJob: (id: string, input: ForgeJobCompleteInput, nowMs?: number) => ForgeJob;
-  failJob: (id: string, input: ForgeJobFailInput, nowMs?: number) => ForgeJob;
+  heartbeatJob: (id: string, input: ForgeJobHeartbeatInput, nowMs?: number, options?: JobLeaseAuthOptions) => ForgeJob;
+  completeJob: (id: string, input: ForgeJobCompleteInput, nowMs?: number, options?: JobLeaseAuthOptions) => ForgeJob;
+  failJob: (id: string, input: ForgeJobFailInput, nowMs?: number, options?: JobLeaseAuthOptions) => ForgeJob;
   cancelJob: (id: string, reason?: string | null, actor?: string | null, nowMs?: number) => ForgeJob;
   retryJob: (id: string, actor?: string | null, nowMs?: number) => ForgeJob;
   getQueueStats: (window?: QueueStatsWindow, nowMs?: number) => QueueStatsResponse;
@@ -1041,13 +1057,17 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       incomingIds.add(id);
 
       const existing = db
-        .query<{ id: string; job_id: string | null; started_at: string }, [string]>(
-          'SELECT id, job_id, started_at FROM workloads WHERE id = ?',
+        .query<{ id: string; machine_id: string; job_id: string | null; started_at: string }, [string]>(
+          'SELECT id, machine_id, job_id, started_at FROM workloads WHERE id = ?',
         )
         .get(id);
 
-      // Protect mirrored job rows from accidental overwrite by generic agent reports unless explicitly matching ID.
-      if (existing?.job_id && !item.id) continue;
+      if (existing?.job_id !== null && existing?.job_id !== undefined) {
+        throw new ForgeStoreError('CONFLICT', 409, 'Cannot overwrite Forge-managed job workload.');
+      }
+      if (existing && existing.machine_id !== machineId) {
+        throw new ForgeStoreError('FORBIDDEN', 403, 'Workload belongs to a different machine.');
+      }
 
       const status: WorkloadStatus = item.status ?? 'running';
       const isTerminal = status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -1064,7 +1084,6 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
            started_at, updated_at, completed_at
          ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           machine_id = excluded.machine_id,
            title = excluded.title,
            description = excluded.description,
            kind = excluded.kind,
@@ -1796,10 +1815,33 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
   };
 
   const listStorage = (filters: StorageListFilters = {}, nowMs: number = Date.now()): StorageListResponse => {
+    maybeReclaimExpiredLeases(new Date(nowMs).toISOString());
+
     const machineRows = db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
     const volumeRows = db
       .query<StorageVolumeRow, []>('SELECT * FROM storage_volumes ORDER BY machine_id ASC, mount_point ASC')
       .all();
+
+    const runningWorkloadRows = db
+      .query<{ machine_id: string; count: number }, []>(
+        `SELECT machine_id, COUNT(*) AS count
+         FROM workloads
+         WHERE status = 'running'
+         GROUP BY machine_id`,
+      )
+      .all();
+    const runningWorkloadsByMachine = new Map(runningWorkloadRows.map((r) => [r.machine_id, r.count]));
+
+    const runningJobRows = db
+      .query<{ machine_id: string; count: number }, []>(
+        `SELECT assigned_machine_id AS machine_id, COUNT(*) AS count
+         FROM forge_jobs
+         WHERE assigned_machine_id IS NOT NULL
+           AND status IN ('leased', 'running')
+         GROUP BY assigned_machine_id`,
+      )
+      .all();
+    const runningJobsByMachine = new Map(runningJobRows.map((r) => [r.machine_id, r.count]));
 
     const volumesByMachine = new Map<string, StorageVolume[]>();
     for (const row of volumeRows) {
@@ -1837,8 +1879,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
           cpuPercent: mRow.cpu_percent,
           memoryUsedBytes: mRow.memory_used_bytes,
           memoryTotalBytes: mRow.memory_total_bytes,
-          activeWorkloadsCount: 0,
-          runningJobsCount: 0,
+          activeWorkloadsCount: runningWorkloadsByMachine.get(mRow.id) ?? 0,
+          runningJobsCount: runningJobsByMachine.get(mRow.id) ?? 0,
           hasCriticalDisk,
         },
         config,
@@ -2034,9 +2076,9 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       params.push(filters.harness.trim());
     }
     if (filters.q && filters.q.trim()) {
-      const pattern = `%${filters.q.trim().toLowerCase()}%`;
+      const pattern = `%${escapeLikePattern(filters.q.trim().toLowerCase())}%`;
       conditions.push(
-        `(LOWER(w.title) LIKE ? OR LOWER(w.description) LIKE ? OR LOWER(COALESCE(w.project, '')) LIKE ? OR LOWER(COALESCE(w.command, '')) LIKE ? OR LOWER(COALESCE(w.harness, '')) LIKE ?)`,
+        `(LOWER(w.title) LIKE ? ESCAPE '\\' OR LOWER(w.description) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(w.project, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(w.command, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(w.harness, '')) LIKE ? ESCAPE '\\')`,
       );
       params.push(pattern, pattern, pattern, pattern, pattern);
     }
@@ -2135,12 +2177,27 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     return toWorkload(row);
   };
 
-  const updateWorkload = (id: string, patch: WorkloadPatchInput, nowMs: number = Date.now()): Workload => {
+  const updateWorkload = (
+    id: string,
+    patch: WorkloadPatchInput,
+    nowMs: number = Date.now(),
+    options?: WorkloadMutationOptions,
+  ): Workload => {
     const nowIso = new Date(nowMs).toISOString();
     return runImmediate(db, () => {
       const existing = db.query<WorkloadRow, [string]>('SELECT * FROM workloads WHERE id = ?').get(id);
       if (!existing) {
         throw new ForgeStoreError('NOT_FOUND', 404, `Workload "${id}" not found.`);
+      }
+      if (
+        options?.allowedMachineId !== undefined &&
+        options.allowedMachineId !== null &&
+        existing.machine_id !== options.allowedMachineId
+      ) {
+        throw new ForgeStoreError('FORBIDDEN', 403, `API key is restricted to machine "${options.allowedMachineId}".`);
+      }
+      if (options?.rejectMirroredJob && existing.job_id !== null) {
+        throw new ForgeStoreError('CONFLICT', 409, 'Cannot modify Forge-managed job workload.');
       }
 
       const nextStatus = patch.status ?? existing.status;
@@ -2305,7 +2362,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       } else if (p === 'low') {
         conditions.push('priority < 30');
       } else {
-        const numeric = Number.parseInt(p, 10);
+        const numeric = /^\d+$/.test(p) ? Number.parseInt(p, 10) : NaN;
         if (!Number.isInteger(numeric) || numeric < 0 || numeric > 100) {
           throw new ForgeStoreError(
             'INVALID_INPUT',
@@ -2326,9 +2383,9 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       params.push(filters.type.trim());
     }
     if (filters.q && filters.q.trim()) {
-      const pattern = `%${filters.q.trim().toLowerCase()}%`;
+      const pattern = `%${escapeLikePattern(filters.q.trim().toLowerCase())}%`;
       conditions.push(
-        `(LOWER(title) LIKE ? OR LOWER(type) LIKE ? OR LOWER(id) LIKE ? OR LOWER(COALESCE(progress_message, '')) LIKE ? OR LOWER(COALESCE(error_message, '')) LIKE ?)`,
+        `(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(type) LIKE ? ESCAPE '\\' OR LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(progress_message, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(error_message, '')) LIKE ? ESCAPE '\\')`,
       );
       params.push(pattern, pattern, pattern, pattern, pattern);
     }
@@ -2498,10 +2555,23 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     });
   };
 
-  const verifyActiveLeaseTx = (jobId: string, leaseToken: string, nowIso: string): ForgeJobRow => {
+  const verifyActiveLeaseTx = (
+    jobId: string,
+    leaseToken: string,
+    nowIso: string,
+    allowedMachineId?: string | null,
+  ): ForgeJobRow => {
     const row = db.query<ForgeJobRow, [string]>('SELECT * FROM forge_jobs WHERE id = ?').get(jobId);
     if (!row) {
       throw new ForgeStoreError('NOT_FOUND', 404, `Job "${jobId}" not found.`);
+    }
+    if (
+      allowedMachineId !== undefined &&
+      allowedMachineId !== null &&
+      row.assigned_machine_id !== null &&
+      row.assigned_machine_id !== allowedMachineId
+    ) {
+      throw new ForgeStoreError('FORBIDDEN', 403, `API key is restricted to machine "${allowedMachineId}".`);
     }
     const isLeaseActiveState = row.status === 'leased' || row.status === 'running';
     const tokenMatches = row.lease_token !== null && constantTimeEqual(row.lease_token, leaseToken);
@@ -2517,13 +2587,18 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     return row;
   };
 
-  const heartbeatJob = (id: string, input: ForgeJobHeartbeatInput, nowMs: number = Date.now()): ForgeJob => {
+  const heartbeatJob = (
+    id: string,
+    input: ForgeJobHeartbeatInput,
+    nowMs: number = Date.now(),
+    options?: JobLeaseAuthOptions,
+  ): ForgeJob => {
     const nowIso = new Date(nowMs).toISOString();
     const leaseSeconds = input.leaseSeconds ?? config.jobLeaseSeconds;
     const nextLeaseExpiresAt = new Date(nowMs + leaseSeconds * 1000).toISOString();
 
     return runImmediate(db, () => {
-      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso);
+      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso, options?.allowedMachineId);
       const nextProgressPercent =
         input.progressPercent !== undefined ? input.progressPercent : existing.progress_percent;
       const nextProgressMessage =
@@ -2570,13 +2645,18 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     });
   };
 
-  const completeJob = (id: string, input: ForgeJobCompleteInput, nowMs: number = Date.now()): ForgeJob => {
+  const completeJob = (
+    id: string,
+    input: ForgeJobCompleteInput,
+    nowMs: number = Date.now(),
+    options?: JobLeaseAuthOptions,
+  ): ForgeJob => {
     const nowIso = new Date(nowMs).toISOString();
     const resultJson =
       input.result !== undefined ? serializeAndValidateJsonBytes(input.result, MAX_JOB_RESULT_BYTES, 'result') : null;
 
     return runImmediate(db, () => {
-      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso);
+      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso, options?.allowedMachineId);
 
       db.query(
         `UPDATE forge_jobs
@@ -2617,11 +2697,16 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     });
   };
 
-  const failJob = (id: string, input: ForgeJobFailInput, nowMs: number = Date.now()): ForgeJob => {
+  const failJob = (
+    id: string,
+    input: ForgeJobFailInput,
+    nowMs: number = Date.now(),
+    options?: JobLeaseAuthOptions,
+  ): ForgeJob => {
     const nowIso = new Date(nowMs).toISOString();
 
     return runImmediate(db, () => {
-      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso);
+      const existing = verifyActiveLeaseTx(id, input.leaseToken, nowIso, options?.allowedMachineId);
       const actor = existing.assigned_worker_id ? `worker:${existing.assigned_worker_id}` : null;
       const machineId = existing.assigned_machine_id;
 
@@ -2785,6 +2870,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     const nowIso = new Date(nowMs).toISOString();
 
     return runImmediate(db, () => {
+      reclaimExpiredLeasesTx(nowIso);
       const existing = db.query<ForgeJobRow, [string]>('SELECT * FROM forge_jobs WHERE id = ?').get(id);
       if (!existing) {
         throw new ForgeStoreError('NOT_FOUND', 404, `Job "${id}" not found.`);
@@ -2868,21 +2954,29 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
 
     const machineRows = db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
     const machineSlotCounts = db
-      .query<{ machine_id: string; total_slots: number; running_count: number }, []>(
+      .query<{ machine_id: string; total_slots: number }, []>(
         `SELECT assigned_machine_id AS machine_id,
-                COUNT(*) AS total_slots,
-                SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running_count
+                COUNT(*) AS total_slots
          FROM forge_jobs
          WHERE assigned_machine_id IS NOT NULL
            AND status IN ('leased', 'running')
          GROUP BY assigned_machine_id`,
       )
       .all();
-    const slotMap = new Map(machineSlotCounts.map((r) => [r.machine_id, r]));
+    const slotMap = new Map(machineSlotCounts.map((r) => [r.machine_id, r.total_slots]));
+
+    const runningWorkloadRows = db
+      .query<{ machine_id: string; count: number }, []>(
+        `SELECT machine_id, COUNT(*) AS count
+         FROM workloads
+         WHERE status = 'running'
+         GROUP BY machine_id`,
+      )
+      .all();
+    const runningWorkloadsMap = new Map(runningWorkloadRows.map((r) => [r.machine_id, r.count]));
 
     const machines: QueueMachineSlot[] = machineRows.map((mRow) => {
-      const slot = slotMap.get(mRow.id);
-      const activeSlots = slot?.total_slots ?? 0;
+      const activeSlots = slotMap.get(mRow.id) ?? 0;
       const critDisk =
         db
           .query<{ found: number }, [string, number]>(
@@ -2898,7 +2992,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
           cpuPercent: mRow.cpu_percent,
           memoryUsedBytes: mRow.memory_used_bytes,
           memoryTotalBytes: mRow.memory_total_bytes,
-          activeWorkloadsCount: 0,
+          activeWorkloadsCount: runningWorkloadsMap.get(mRow.id) ?? 0,
           runningJobsCount: activeSlots,
           hasCriticalDisk: critDisk,
         },

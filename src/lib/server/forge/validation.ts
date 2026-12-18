@@ -76,20 +76,26 @@ export const handleForgeStoreError = (error: unknown): Response => {
 };
 
 /**
- * Enforces machine-bound API keys on agent ingestion and worker claim endpoints.
+ * Returns the bound machineId for non-admin machine-scoped API keys, or null when unrestricted.
+ */
+export const getBoundApiKeyMachineId = (
+  auth: Extract<RequireSessionOrApiKeyResult, { readonly ok: true }>,
+): string | null =>
+  auth.authMethod === 'api_key' && auth.apiKey.machineId !== null && !auth.apiKey.scopes.includes('admin')
+    ? auth.apiKey.machineId
+    : null;
+
+/**
+ * Enforces machine-bound API keys on agent ingestion, workload, and worker endpoints.
  * Non-admin API keys with an explicit `machineId` may only operate on that machine.
  */
 export const enforceMachineBoundApiKey = (
   auth: Extract<RequireSessionOrApiKeyResult, { readonly ok: true }>,
   targetMachineId: string,
 ): Response | null => {
-  if (
-    auth.authMethod === 'api_key' &&
-    auth.apiKey.machineId !== null &&
-    !auth.apiKey.scopes.includes('admin') &&
-    auth.apiKey.machineId !== targetMachineId
-  ) {
-    return authErrorResponse(403, 'FORBIDDEN', `API key is restricted to machine "${auth.apiKey.machineId}".`);
+  const boundMachineId = getBoundApiKeyMachineId(auth);
+  if (boundMachineId !== null && boundMachineId !== targetMachineId) {
+    return authErrorResponse(403, 'FORBIDDEN', `API key is restricted to machine "${boundMachineId}".`);
   }
   return null;
 };
@@ -994,6 +1000,8 @@ export const validateJobStatusFilter = (raw: string | null): ForgeJobStatus | un
   return validateEnum(raw, FORGE_JOB_STATUSES, 'status');
 };
 
+const STRICT_UNSIGNED_INT_REGEX = /^\d+$/;
+
 export const parsePagination = (
   url: URL,
   defaultLimit = 50,
@@ -1001,6 +1009,12 @@ export const parsePagination = (
 ): { readonly page: number; readonly limit: number } => {
   const pageRaw = url.searchParams.get('page');
   const limitRaw = url.searchParams.get('limit');
+  if (pageRaw !== null && pageRaw !== '' && !STRICT_UNSIGNED_INT_REGEX.test(pageRaw)) {
+    invalid('page must be a positive integer.');
+  }
+  if (limitRaw !== null && limitRaw !== '' && !STRICT_UNSIGNED_INT_REGEX.test(limitRaw)) {
+    invalid(`limit must be an integer between 1 and ${maxLimit}.`);
+  }
   const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
   const limit = limitRaw ? Number.parseInt(limitRaw, 10) : defaultLimit;
   if (!Number.isInteger(page) || page < 1) invalid('page must be a positive integer.');

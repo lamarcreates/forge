@@ -404,4 +404,208 @@ describe('ForgeStore machines, storage, workloads & SQLite coexistence', () => {
       store.close();
     }
   });
+
+  test('rejects cross-machine workload hijack (403) and mirrored job-* overwrite (409) via agent workloads & heartbeat', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      const hbBase = (machineId: string) => ({
+        machineId,
+        hostname: `${machineId}.local`,
+        os: 'linux',
+        arch: 'x64',
+        cpuCores: 4,
+        cpuPercent: 10,
+        memoryUsedBytes: 1000,
+        memoryTotalBytes: 8000,
+        loadAvg: [0.2, 0.2, 0.2] as const,
+        uptimeSeconds: 100,
+      });
+      store.recordHeartbeat(hbBase('box-a'), nowMs);
+      store.recordHeartbeat(hbBase('box-b'), nowMs);
+
+      // Seed workload & mirrored job on box-b
+      store.ingestAgentWorkloads(
+        'box-b',
+        [{ id: 'victim-wl-b', title: 'Legit Box B Workload', status: 'running' }],
+        false,
+        nowMs,
+      );
+      const job = store.enqueueJob({ title: 'Box B Job', type: 'echo' }, 'admin', nowMs);
+      store.claimJob({ machineId: 'box-b', workerId: 'w-b' }, nowMs);
+      const mirroredId = `job-${job.id}`;
+
+      // 1. Cross-machine hijack via ingestAgentWorkloads -> 403 FORBIDDEN
+      let hijackErr: unknown;
+      try {
+        store.ingestAgentWorkloads(
+          'box-a',
+          [{ id: 'victim-wl-b', title: 'HIJACKED', status: 'failed' }],
+          false,
+          nowMs + 1000,
+        );
+      } catch (err) {
+        hijackErr = err;
+      }
+      expect(hijackErr).toBeInstanceOf(ForgeStoreError);
+      expect((hijackErr as ForgeStoreError).status).toBe(403);
+      expect((hijackErr as ForgeStoreError).code).toBe('FORBIDDEN');
+
+      // 2. Cross-machine hijack via bundled heartbeat workloads -> 403 FORBIDDEN
+      let hbHijackErr: unknown;
+      try {
+        store.recordHeartbeat(
+          {
+            ...hbBase('box-a'),
+            workloads: [{ id: 'victim-wl-b', title: 'HB HIJACKED', status: 'failed' }],
+          },
+          nowMs + 1500,
+        );
+      } catch (err) {
+        hbHijackErr = err;
+      }
+      expect(hbHijackErr).toBeInstanceOf(ForgeStoreError);
+      expect((hbHijackErr as ForgeStoreError).status).toBe(403);
+
+      // 3. Mirrored job-* overwrite via ingestAgentWorkloads (same OR different machine) -> 409 CONFLICT
+      for (const attackerMachine of ['box-a', 'box-b']) {
+        let mirrorErr: unknown;
+        try {
+          store.ingestAgentWorkloads(
+            attackerMachine,
+            [{ id: mirroredId, title: 'OVERWRITTEN MIRROR', status: 'cancelled' }],
+            false,
+            nowMs + 2000,
+          );
+        } catch (err) {
+          mirrorErr = err;
+        }
+        expect(mirrorErr).toBeInstanceOf(ForgeStoreError);
+        expect((mirrorErr as ForgeStoreError).status).toBe(409);
+        expect((mirrorErr as ForgeStoreError).code).toBe('CONFLICT');
+      }
+
+      // 4. Mirrored job-* overwrite via bundled heartbeat -> 409 CONFLICT
+      let hbMirrorErr: unknown;
+      try {
+        store.recordHeartbeat(
+          {
+            ...hbBase('box-b'),
+            workloads: [{ id: mirroredId, title: 'HB OVERWRITE', status: 'cancelled' }],
+          },
+          nowMs + 2500,
+        );
+      } catch (err) {
+        hbMirrorErr = err;
+      }
+      expect(hbMirrorErr).toBeInstanceOf(ForgeStoreError);
+      expect((hbMirrorErr as ForgeStoreError).status).toBe(409);
+
+      // Original rows remain completely intact on box-b
+      const intactWl = store.getWorkload('victim-wl-b');
+      expect(intactWl.machineId).toBe('box-b');
+      expect(intactWl.title).toBe('Legit Box B Workload');
+      expect(intactWl.status).toBe('running');
+
+      const intactMirrored = store.getWorkload(mirroredId);
+      expect(intactMirrored.machineId).toBe('box-b');
+      expect(intactMirrored.title).toBe('Box B Job');
+      expect(intactMirrored.status).toBe('running');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('effectiveStatus is consistent (busy) across listMachines, listStorage, and getQueueStats for low-CPU machine with active workload', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      store.recordHeartbeat(
+        {
+          machineId: 'quiet-busy-box',
+          hostname: 'quiet-busy-box.local',
+          displayName: 'Quiet Busy Box',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 8,
+          cpuPercent: 12, // Low CPU (< 70%)
+          memoryUsedBytes: 2_000_000_000,
+          memoryTotalBytes: 16_000_000_000,
+          loadAvg: [0.3, 0.2, 0.2],
+          uptimeSeconds: 1000,
+          storage: [
+            {
+              mountPoint: '/',
+              deviceName: '/dev/sda1',
+              filesystem: 'ext4',
+              totalBytes: 100_000,
+              usedBytes: 40_000,
+              availableBytes: 60_000,
+            },
+          ],
+          workloads: [{ id: 'wl-active', title: 'Background Agent', status: 'running' }],
+        },
+        nowMs,
+      );
+
+      const machinesRes = store.listMachines({}, nowMs);
+      const storageRes = store.listStorage({}, nowMs);
+      const queueRes = store.getQueueStats('24h', nowMs);
+
+      expect(machinesRes.machines[0]!.effectiveStatus).toBe('busy');
+      expect(storageRes.machines[0]!.effectiveStatus).toBe('busy');
+      expect(queueRes.machines[0]!.effectiveStatus).toBe('busy');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('escapes literal % and _ characters in LIKE search queries for workloads and jobs', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      store.recordHeartbeat(
+        {
+          machineId: 'search-box',
+          hostname: 'search-box',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 100,
+        },
+        nowMs,
+      );
+
+      store.createWorkload({ machineId: 'search-box', title: '100% done' }, nowMs);
+      store.createWorkload({ machineId: 'search-box', title: '1000 done' }, nowMs);
+      store.createWorkload({ machineId: 'search-box', title: 'foo_bar task' }, nowMs);
+      store.createWorkload({ machineId: 'search-box', title: 'fooXbar task' }, nowMs);
+
+      const wlPct = store.listWorkloads({ q: '100%' });
+      expect(wlPct.workloads.map((w) => w.title)).toEqual(['100% done']);
+
+      const wlUnderscore = store.listWorkloads({ q: 'foo_bar' });
+      expect(wlUnderscore.workloads.map((w) => w.title)).toEqual(['foo_bar task']);
+
+      store.enqueueJob({ title: '50% rollout', type: 'deploy' }, 'admin', nowMs);
+      store.enqueueJob({ title: '500 rollout', type: 'deploy' }, 'admin', nowMs);
+      store.enqueueJob({ title: 'build_v1', type: 'build' }, 'admin', nowMs);
+      store.enqueueJob({ title: 'buildXv1', type: 'build' }, 'admin', nowMs);
+
+      const jobPct = store.listJobs({ q: '50%' }, nowMs);
+      expect(jobPct.jobs.map((j) => j.title)).toEqual(['50% rollout']);
+
+      const jobUnderscore = store.listJobs({ q: 'build_v1' }, nowMs);
+      expect(jobUnderscore.jobs.map((j) => j.title)).toEqual(['build_v1']);
+    } finally {
+      store.close();
+    }
+  });
 });
