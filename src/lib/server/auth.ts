@@ -55,8 +55,8 @@ export const loginDestination = (value: string | null) => {
   )
     return '/';
   const destination = new URL(value, 'https://dashboard.invalid');
-  return destination.origin === 'https://dashboard.invalid' &&
-    !['/login', '/logout', '/setup'].includes(destination.pathname)
+  const normalizedPath = destination.pathname.replace(/\/+$/, '') || '/';
+  return destination.origin === 'https://dashboard.invalid' && !['/login', '/logout', '/setup'].includes(normalizedPath)
     ? destination.pathname + destination.search + destination.hash
     : '/';
 };

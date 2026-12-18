@@ -1,11 +1,11 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
-  import type { ForgeAuthSession, ForgeAuthUser, ForgeUserRole } from '../../../app';
+  import type { ForgeAuthUser, ForgeUserRole } from '../../../app';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
 
-  let displayName = $state('');
+  let displayName = $derived(data.account.displayName);
   let profileSaving = $state(false);
   let profileError = $state('');
   let profileSuccess = $state('');
@@ -17,11 +17,11 @@
   let passwordError = $state('');
   let passwordSuccess = $state('');
 
-  let sessions = $state<readonly ForgeAuthSession[]>([]);
+  let sessions = $derived(data.sessions);
   let sessionBusyId = $state<string | null>(null);
   let sessionError = $state('');
 
-  let users = $state<readonly ForgeAuthUser[]>([]);
+  let users = $derived(data.users);
   let showAddUser = $state(false);
   let newUsername = $state('');
   let newEmail = $state('');
@@ -33,12 +33,6 @@
   let confirmDeleteId = $state<string | null>(null);
   let usersError = $state('');
   let usersSuccess = $state('');
-
-  $effect(() => {
-    displayName = data.account.displayName;
-    sessions = data.sessions;
-    users = data.users;
-  });
 
   const formatDate = (iso: string | null): string => {
     if (!iso) return 'Never';
@@ -61,6 +55,10 @@
     event.preventDefault();
     profileError = '';
     profileSuccess = '';
+    if (!displayName.trim()) {
+      profileError = 'Display name is required.';
+      return;
+    }
     profileSaving = true;
     try {
       const response = await fetch('/api/auth/me', {
@@ -83,6 +81,10 @@
     event.preventDefault();
     passwordError = '';
     passwordSuccess = '';
+    if (!currentPassword) {
+      passwordError = 'Current password is required.';
+      return;
+    }
     if (newPassword.length < 8) {
       passwordError = 'New password must be at least 8 characters.';
       return;
@@ -140,6 +142,22 @@
     event.preventDefault();
     usersError = '';
     usersSuccess = '';
+    if (!newUsername.trim()) {
+      usersError = 'Username is required.';
+      return;
+    }
+    if (!newEmail.trim()) {
+      usersError = 'Email is required.';
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
+      usersError = 'Enter a valid email address.';
+      return;
+    }
+    if (newUserPassword.length < 8) {
+      usersError = 'Password must be at least 8 characters.';
+      return;
+    }
     userBusy = true;
     try {
       const response = await fetch('/api/auth/users', {
@@ -172,7 +190,11 @@
     }
   };
 
-  const updateUser = async (userId: string, patch: { role?: ForgeUserRole; disabled?: boolean }) => {
+  const updateUser = async (
+    userId: string,
+    patch: { role?: ForgeUserRole; disabled?: boolean },
+    rollback?: () => void,
+  ) => {
     usersError = '';
     usersSuccess = '';
     userActionId = userId;
@@ -183,6 +205,7 @@
         body: JSON.stringify(patch),
       });
       if (!response.ok) {
+        rollback?.();
         usersError = await readErrorMessage(response, 'Could not update user.');
         await invalidateAll();
         return;
@@ -191,6 +214,9 @@
       users = users.map((item) => (item.id === userId ? payload.user : item));
       usersSuccess = `Updated @${payload.user.username}.`;
       await invalidateAll();
+    } catch {
+      rollback?.();
+      usersError = 'Could not update user.';
     } finally {
       userActionId = null;
     }
@@ -249,7 +275,7 @@
       </div>
     </div>
 
-    <form class="forge-form-grid" onsubmit={saveProfile}>
+    <form class="forge-form-grid" novalidate onsubmit={saveProfile}>
       <div class="forge-form-field full">
         <label for="profile-display-name">Display name</label>
         <input
@@ -283,7 +309,7 @@
       <p class="forge-settings-card-desc">Updating your password signs out all other active sessions automatically.</p>
     </div>
 
-    <form class="forge-form-grid" onsubmit={changePassword}>
+    <form class="forge-form-grid" novalidate onsubmit={changePassword}>
       <div class="forge-form-field full">
         <label for="current-password">Current password</label>
         <input
@@ -415,7 +441,7 @@
       </div>
 
       {#if showAddUser}
-        <form class="forge-form-grid" onsubmit={createUser}>
+        <form class="forge-form-grid" novalidate onsubmit={createUser}>
           <div class="forge-form-field">
             <label for="new-user-username">Username</label>
             <input
@@ -508,7 +534,14 @@
                 aria-label="Role for {item.username}"
                 value={item.role}
                 disabled={userActionId === item.id}
-                onchange={(event) => updateUser(item.id, { role: event.currentTarget.value as ForgeUserRole })}
+                onchange={(event) => {
+                  const selectEl = event.currentTarget;
+                  const previousRole = item.role;
+                  const nextRole = selectEl.value as ForgeUserRole;
+                  void updateUser(item.id, { role: nextRole }, () => {
+                    selectEl.value = previousRole;
+                  });
+                }}
               >
                 <option value="admin">admin</option>
                 <option value="operator">operator</option>

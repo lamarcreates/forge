@@ -23,9 +23,27 @@
   <form
     method="POST"
     class="forge-auth-form"
+    novalidate
     use:enhance={({ formData, cancel }) => {
+      const username = String(formData.get('username') ?? '').trim();
+      const email = String(formData.get('email') ?? '').trim();
       const pw = String(formData.get('password') ?? '');
       const confirm = String(formData.get('confirmPassword') ?? '');
+      if (!username) {
+        clientError = 'Username is required.';
+        cancel();
+        return;
+      }
+      if (!email) {
+        clientError = 'Email is required.';
+        cancel();
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        clientError = 'Enter a valid email address.';
+        cancel();
+        return;
+      }
       if (pw.length < 8) {
         clientError = 'Password must be at least 8 characters.';
         cancel();

@@ -5,6 +5,9 @@
 
   let { data, form }: PageProps = $props();
   let submitting = $state(false);
+  let clientError = $state('');
+
+  const errorMessage = $derived(clientError || form?.message || '');
 </script>
 
 <svelte:head>
@@ -22,7 +25,30 @@
   <form
     method="POST"
     class="forge-auth-form"
-    use:enhance={() => {
+    novalidate
+    use:enhance={({ formData, cancel }) => {
+      if (data.mode === 'passcode') {
+        const passcode = String(formData.get('passcode') ?? '');
+        if (!passcode) {
+          clientError = 'Passcode is required.';
+          cancel();
+          return;
+        }
+      } else {
+        const identifier = String(formData.get('identifier') ?? '').trim();
+        const password = String(formData.get('password') ?? '');
+        if (!identifier) {
+          clientError = 'Enter your username or email.';
+          cancel();
+          return;
+        }
+        if (!password) {
+          clientError = 'Enter your password.';
+          cancel();
+          return;
+        }
+      }
+      clientError = '';
       submitting = true;
       return async ({ update }) => {
         submitting = false;
@@ -70,8 +96,8 @@
       </div>
     {/if}
 
-    {#if form?.message}
-      <p class="forge-auth-error" role="alert">{form.message}</p>
+    {#if errorMessage}
+      <p class="forge-auth-error" role="alert">{errorMessage}</p>
     {/if}
 
     <button class="forge-auth-submit" type="submit" disabled={submitting}>

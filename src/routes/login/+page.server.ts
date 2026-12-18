@@ -1,5 +1,4 @@
 import { fail, redirect, type Actions, type ServerLoad } from '@sveltejs/kit';
-import { dashboardPasscode } from '#hub';
 import {
   createSession,
   loginDestination,
@@ -8,7 +7,7 @@ import {
   sessionCookieOptions,
   sessionMaxAge,
 } from '#lib/server/auth';
-import { noStoreHeaders, sessionMaxAgeSeconds } from '#lib/server/forge/auth-guard';
+import { sessionMaxAgeSeconds } from '#lib/server/forge/auth-guard';
 import { extractClientIp, loginRateLimiter } from '#lib/server/forge/rate-limit';
 
 export const load: ServerLoad = ({ locals, url, platform }) => {
@@ -31,6 +30,7 @@ export const actions: Actions = {
   default: async (event) => {
     // Cloudflare hosted passcode mode.
     if (event.platform?.env) {
+      const { dashboardPasscode } = await import('#hub');
       const passcode = dashboardPasscode(event);
       if (!passcode || passcode.length < 16) return fail(503, { message: 'Dashboard passcode is not configured.' });
       const limiter = event.platform.env.LOGIN_RATE_LIMITER;
@@ -55,8 +55,8 @@ export const actions: Actions = {
     const ip = extractClientIp(event);
     const limit = loginRateLimiter.checkLogin(ip, identifier);
     if (!limit.allowed) {
+      // cache-control: private, no-store is already set by createDashboardHandle.
       event.setHeaders({
-        ...noStoreHeaders,
         'retry-after': String(limit.retryAfterSeconds),
       });
       return fail(429, {

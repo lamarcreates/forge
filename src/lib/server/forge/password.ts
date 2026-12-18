@@ -93,7 +93,12 @@ export const verifyPassword = async (password: string, storedHash: string): Prom
 let dummyHashPromise: Promise<string> | null = null;
 
 const getDummyHash = (): Promise<string> => {
-  dummyHashPromise ??= hashPassword('forge-dummy-timing-guard-password-v1');
+  if (!dummyHashPromise) {
+    dummyHashPromise = hashPassword('forge-dummy-timing-guard-password-v1').catch((error: unknown) => {
+      dummyHashPromise = null;
+      throw error;
+    });
+  }
   return dummyHashPromise;
 };
 

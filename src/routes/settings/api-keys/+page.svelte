@@ -23,7 +23,7 @@
     readonly scopes: readonly string[];
   }
 
-  let keys = $state<readonly ForgeApiKeyPrincipal[]>([]);
+  let keys = $derived(data.keys);
   let name = $state('');
   let machineId = $state('');
   let expiryChoice = $state<'never' | '30d' | '90d' | '365d'>('never');
@@ -35,10 +35,6 @@
   let confirmRevokeId = $state<string | null>(null);
   let revokingId = $state<string | null>(null);
   let listError = $state('');
-
-  $effect(() => {
-    keys = data.keys;
-  });
 
   const canCreate = $derived(data.account.role === 'admin' || data.account.role === 'operator');
   const availableScopes = $derived(
@@ -218,7 +214,7 @@
         Your <span class="forge-mono">viewer</span> role has read-only access. Ask an admin or operator to issue API keys.
       </p>
     {:else}
-      <form class="forge-form-grid" onsubmit={createKey}>
+      <form class="forge-form-grid" novalidate onsubmit={createKey}>
         <div class="forge-form-field">
           <label for="api-key-name">Key name</label>
           <input

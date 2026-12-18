@@ -1,6 +1,6 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
-import { parseBearerToken, sessionCookie, validSession } from '#lib/server/auth';
+import { loginDestination, parseBearerToken, sessionCookie, validSession } from '#lib/server/auth';
 import { compressPricingPage } from '#lib/server/rpc/compression';
 import type { ForgeApiKeyPrincipal, ForgeAuthSession, ForgeAuthUser } from '../../app';
 
@@ -18,7 +18,7 @@ export interface ForgeAuthProvider {
 export type DashboardAuthSource = ((event: RequestEvent) => string | null) | ForgeAuthProvider;
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const FORM_CONTENT_TYPES = new Set(['', 'application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain']);
+const FORM_CONTENT_TYPES = new Set(['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain']);
 const PUBLIC_AUTH_PATHS = new Set([
   '/setup',
   '/api/auth/setup',
@@ -27,7 +27,6 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/logout',
   '/api/auth/logout',
 ]);
-const FORM_AUTH_PATHS = new Set(['/setup', '/login', '/logout']);
 
 const normalizePathname = (pathname: string): string => {
   if (pathname.length > 1 && pathname.endsWith('/')) return pathname.slice(0, -1);
@@ -37,6 +36,48 @@ const normalizePathname = (pathname: string): string => {
 const apiError = (status: number, code: string, message: string): Response =>
   json({ error: { code, message } }, { status, headers: noStoreHeaders });
 
+const enforceCsrf = (
+  event: RequestEvent,
+  options: { readonly isApiPath: boolean; readonly isRpcPath: boolean; readonly isCookieAuthenticated: boolean },
+): Response | null => {
+  if (!MUTATING_METHODS.has(event.request.method)) return null;
+
+  const origin = event.request.headers.get('origin');
+  const secFetchSite = event.request.headers.get('sec-fetch-site')?.toLowerCase();
+
+  if (options.isApiPath) {
+    if (origin !== null && origin !== event.url.origin) {
+      return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
+    }
+    if (secFetchSite === 'cross-site') {
+      return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
+    }
+    if (options.isCookieAuthenticated && origin === null) {
+      const mediaType = event.request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+      if (FORM_CONTENT_TYPES.has(mediaType)) {
+        return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
+      }
+    }
+    return null;
+  }
+
+  if (options.isRpcPath) {
+    if (
+      options.isCookieAuthenticated &&
+      ((origin !== null && origin !== event.url.origin) || secFetchSite === 'cross-site')
+    ) {
+      return new Response('Cross-origin requests are not allowed.', { status: 403, headers: noStoreHeaders });
+    }
+    return null;
+  }
+
+  if (origin !== event.url.origin || secFetchSite === 'cross-site') {
+    return new Response('Cross-origin requests are not allowed.', { status: 403, headers: noStoreHeaders });
+  }
+
+  return null;
+};
+
 const runLegacyPasscodeHandle = async (
   getPasscode: (event: RequestEvent) => string | null,
   event: RequestEvent,
@@ -45,7 +86,15 @@ const runLegacyPasscodeHandle = async (
   const passcode = getPasscode(event);
   event.locals.passcodeEnabled = passcode !== null;
   event.locals.dashboardAuthenticated = false;
+  const pathname = normalizePathname(event.url.pathname);
+  const isApiPath = pathname === '/api' || pathname.startsWith('/api/');
+  const isRpcPath = event.route.id === '/rpc' || pathname === '/rpc';
+
   if (passcode === null) {
+    if (!isApiPath && !isRpcPath) {
+      const csrfFailure = enforceCsrf(event, { isApiPath: false, isRpcPath: false, isCookieAuthenticated: false });
+      if (csrfFailure) return csrfFailure;
+    }
     const response = await resolve(event);
     // SSR includes thousands of model names. Compress only the canonical
     // private-network read; leave authenticated, reflected and error pages alone.
@@ -63,14 +112,20 @@ const runLegacyPasscodeHandle = async (
   event.locals.dashboardAuthenticated = await validSession(event.cookies.get(sessionCookie), passcode);
   if (event.locals.dashboardAuthenticated) event.locals.authMethod = 'passcode';
   if (event.url.pathname.startsWith('/_app/')) return resolve(event);
+
+  const csrfFailure = enforceCsrf(event, {
+    isApiPath,
+    isRpcPath,
+    isCookieAuthenticated: event.locals.dashboardAuthenticated,
+  });
+  if (csrfFailure) return csrfFailure;
+
   if (event.route.id === '/login' || event.route.id === '/logout') {
-    if (event.request.method === 'POST' && event.request.headers.get('origin') !== event.url.origin)
-      return new Response('Cross-origin requests are not allowed.', { status: 403, headers: noStoreHeaders });
     return resolve(event);
   }
   // The host sends requests without a session to a separate collector RPC
   // group. It exposes authenticated uploads, never dashboard reads.
-  if (event.route.id === '/rpc') return resolve(event);
+  if (isRpcPath) return resolve(event);
   // Package installers cannot send a dashboard session. The hub restricts
   // downloads to its explicit CLI artifact allowlist.
   if (event.route.id === '/downloads/[file]' && ['GET', 'HEAD'].includes(event.request.method)) return resolve(event);
@@ -81,11 +136,12 @@ const runLegacyPasscodeHandle = async (
     }
     if (event.request.method !== 'GET' || event.url.pathname.startsWith('/api/'))
       return new Response('Sign in to access the dashboard.', { status: 401, headers: noStoreHeaders });
+    const nextPath = loginDestination(event.url.pathname + event.url.search);
     return new Response(null, {
       status: 303,
       headers: {
         ...noStoreHeaders,
-        location: `/login?next=${encodeURIComponent(event.url.pathname + event.url.search)}`,
+        location: `/login?next=${encodeURIComponent(nextPath)}`,
       },
     });
   }
@@ -118,6 +174,7 @@ const runForgeAuthHandle = async (
   event.locals.setupRequired = setupRequired;
 
   const isApiPath = pathname === '/api' || pathname.startsWith('/api/');
+  const isRpcPath = event.route.id === '/rpc' || pathname === '/rpc';
   const authHeader = event.request.headers.get('authorization');
   const hasBearerHeader = authHeader !== null && /^bearer\b/i.test(authHeader.trim());
 
@@ -142,33 +199,15 @@ const runForgeAuthHandle = async (
     }
   }
 
-  const isMutating = MUTATING_METHODS.has(event.request.method);
-  if (isMutating) {
-    const origin = event.request.headers.get('origin');
-    const secFetchSite = event.request.headers.get('sec-fetch-site')?.toLowerCase();
-
-    if (FORM_AUTH_PATHS.has(pathname) || (event.route.id !== null && FORM_AUTH_PATHS.has(event.route.id))) {
-      if (origin !== event.url.origin) {
-        return new Response('Cross-origin requests are not allowed.', { status: 403, headers: noStoreHeaders });
-      }
-    } else if (isApiPath) {
-      if (origin !== null && origin !== event.url.origin) {
-        return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
-      }
-      if (secFetchSite === 'cross-site') {
-        return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
-      }
-      if (event.locals.authMethod === 'session' && origin === null) {
-        const mediaType = event.request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-        if (FORM_CONTENT_TYPES.has(mediaType)) {
-          return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
-        }
-      }
-    }
-  }
+  const csrfFailure = enforceCsrf(event, {
+    isApiPath,
+    isRpcPath,
+    isCookieAuthenticated: event.locals.authMethod === 'session' || event.locals.dashboardAuthenticated,
+  });
+  if (csrfFailure) return csrfFailure;
 
   // Collector RPC isolation: unauthenticated and API-key-only POST /rpc routes to /collector.
-  if (event.route.id === '/rpc' || pathname === '/rpc') {
+  if (isRpcPath) {
     return resolve(event);
   }
 
@@ -202,7 +241,8 @@ const runForgeAuthHandle = async (
     if (event.request.method !== 'GET') {
       return new Response('Sign in to access the dashboard.', { status: 401, headers: noStoreHeaders });
     }
-    const location = setupRequired ? '/setup' : `/login?next=${encodeURIComponent(rawPathname + event.url.search)}`;
+    const nextPath = loginDestination(rawPathname + event.url.search);
+    const location = setupRequired ? '/setup' : `/login?next=${encodeURIComponent(nextPath)}`;
     return new Response(null, {
       status: 303,
       headers: {

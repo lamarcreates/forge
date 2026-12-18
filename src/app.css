@@ -2445,6 +2445,7 @@ html:has(.settings) {
   display: flex;
   flex-direction: column;
   gap: 24px;
+  min-width: 0;
 }
 .forge-settings-card {
   padding: 20px;
@@ -2454,6 +2455,7 @@ html:has(.settings) {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
 .forge-settings-card-head {
   display: flex;
@@ -2461,18 +2463,25 @@ html:has(.settings) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+}
+.forge-settings-card-head > div {
+  min-width: 0;
+  max-width: 100%;
 }
 .forge-settings-card-title {
   margin: 0;
   font-size: 16px;
   font-weight: 650;
   letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
 }
 .forge-settings-card-desc {
   margin: 4px 0 0;
   font-size: 13px;
   color: var(--muted);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .forge-form-grid {
   display: grid;
@@ -2627,6 +2636,7 @@ html:has(.settings) {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 .forge-secret-code {
   display: block;

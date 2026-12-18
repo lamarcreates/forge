@@ -26,7 +26,14 @@ export default defineConfig({
     // Kit also starts config-less Vite servers while syncing env types. Their
     // default optimizer cache must never evict a running dashboard's modules.
     { name: 'dashboard-dev-cache', apply: 'serve', config: () => ({ cacheDir: 'node_modules/.vite-dashboard-dev' }) },
-    sveltekit({ adapter: forgeNodeAdapter(), compilerOptions: { experimental: { async: true } } }),
+    sveltekit({
+      adapter: forgeNodeAdapter(),
+      compilerOptions: { experimental: { async: true } },
+      // CSRF enforcement is centralized in src/hooks.server.ts (createDashboardHandle) so all
+      // rejections carry private, no-store headers and /api/* returns JSON envelopes without
+      // falsely blocking bodyless DELETE /api/* or POST /api/auth/logout requests.
+      csrf: { trustedOrigins: ['*'] },
+    }),
   ],
   ssr: { external: ['bun:sqlite'], noExternal: ['@effect/ui'] },
   server: { port: 5173, allowedHosts: ['.ts.net'] },

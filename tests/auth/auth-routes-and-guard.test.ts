@@ -24,6 +24,7 @@ import { GET as usersGet, POST as usersPost } from '../../src/routes/api/auth/us
 import { DELETE as userDelete, PATCH as userPatch } from '../../src/routes/api/auth/users/[id]/+server';
 import { GET as keysGet, POST as keysPost } from '../../src/routes/api/keys/+server';
 import { DELETE as keyDelete } from '../../src/routes/api/keys/[id]/+server';
+import { actions as loginPageActions } from '../../src/routes/login/+page.server';
 
 const tempDirs: string[] = [];
 const originalForgeDataDir = process.env.FORGE_DATA_DIR;
@@ -230,6 +231,115 @@ test('mandatory Forge auth guard handles setup redirect, login redirect, health,
       headers: { 'content-type': 'application/json' },
     });
     expect(apiCookieJsonNoOrigin.response.status).toBe(200);
+
+    // Non-API, non-/rpc form routes (e.g. /settings/data) also require same-origin Origin and non-cross-site Sec-Fetch-Site.
+    const settingsDataMissingOrigin = await runHandle(handle, {
+      url: 'http://127.0.0.1:8787/settings/data',
+      routeId: '/settings/data',
+      method: 'POST',
+      cookie: boot.token,
+    });
+    expect(settingsDataMissingOrigin.response.status).toBe(403);
+    expect(settingsDataMissingOrigin.response.headers.get('cache-control')).toBe('private, no-store');
+
+    const settingsDataCrossSite = await runHandle(handle, {
+      url: 'http://127.0.0.1:8787/settings/data',
+      routeId: '/settings/data',
+      method: 'POST',
+      cookie: boot.token,
+      headers: { origin: 'http://127.0.0.1:8787', 'sec-fetch-site': 'cross-site' },
+    });
+    expect(settingsDataCrossSite.response.status).toBe(403);
+    expect(settingsDataCrossSite.response.headers.get('cache-control')).toBe('private, no-store');
+
+    // Cookie-authenticated POST /rpc rejects Sec-Fetch-Site: cross-site (without Origin) and cross-origin Origin.
+    const rpcCrossSite = await runHandle(handle, {
+      url: 'http://127.0.0.1:8787/rpc',
+      routeId: '/rpc',
+      method: 'POST',
+      cookie: boot.token,
+      headers: { 'content-type': 'application/ndjson', 'sec-fetch-site': 'cross-site' },
+    });
+    expect(rpcCrossSite.response.status).toBe(403);
+    expect(rpcCrossSite.response.headers.get('cache-control')).toBe('private, no-store');
+
+    const rpcWrongOrigin = await runHandle(handle, {
+      url: 'http://127.0.0.1:8787/rpc',
+      routeId: '/rpc',
+      method: 'POST',
+      cookie: boot.token,
+      headers: { 'content-type': 'application/ndjson', origin: 'https://evil.example' },
+    });
+    expect(rpcWrongOrigin.response.status).toBe(403);
+    expect(rpcWrongOrigin.response.headers.get('cache-control')).toBe('private, no-store');
+
+    // Unauthenticated headless POST /rpc (collector) still passes through without Origin.
+    const rpcHeadless = await runHandle(handle, {
+      url: 'http://127.0.0.1:8787/rpc',
+      routeId: '/rpc',
+      method: 'POST',
+      headers: { 'content-type': 'application/ndjson' },
+    });
+    expect(rpcHeadless.response.status).toBe(200);
+
+    // Bodyless DELETE /api/* (Bearer and cookie) and POST /api/auth/logout without Origin/Content-Type succeed,
+    // while Origin: null, wrong Origin, cross-site Sec-Fetch-Site, and cookie+form Content-Type fail with 403 + no-store.
+    const adminKey = store.createApiKey({
+      name: 'admin-automation',
+      scopes: ['admin'],
+      createdByUserId: boot.user.id,
+    });
+    for (const reqOpts of [
+      {
+        url: 'http://127.0.0.1:8787/api/keys/key-1',
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${adminKey.secretKey}` },
+      },
+      { url: 'http://127.0.0.1:8787/api/keys/key-1', method: 'DELETE', cookie: boot.token },
+      { url: 'http://127.0.0.1:8787/api/auth/users/user-1', method: 'DELETE', cookie: boot.token },
+      { url: 'http://127.0.0.1:8787/api/auth/sessions/sess-1', method: 'DELETE', cookie: boot.token },
+      { url: 'http://127.0.0.1:8787/api/auth/logout', method: 'POST', cookie: boot.token },
+    ]) {
+      const ok = await runHandle(handle, reqOpts);
+      expect(ok.response.status).toBe(200);
+    }
+
+    for (const blockedOpts of [
+      {
+        url: 'http://127.0.0.1:8787/api/keys/key-1',
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${adminKey.secretKey}`, origin: 'https://evil.example' },
+      },
+      {
+        url: 'http://127.0.0.1:8787/api/keys/key-1',
+        method: 'DELETE',
+        cookie: boot.token,
+        headers: { origin: 'null' },
+      },
+      {
+        url: 'http://127.0.0.1:8787/api/auth/logout',
+        method: 'POST',
+        cookie: boot.token,
+        headers: { 'sec-fetch-site': 'cross-site' },
+      },
+      {
+        url: 'http://127.0.0.1:8787/api/keys',
+        method: 'POST',
+        cookie: boot.token,
+        headers: { 'content-type': 'text/plain' },
+      },
+      {
+        url: 'http://127.0.0.1:8787/api/keys',
+        method: 'POST',
+        cookie: boot.token,
+        headers: { 'content-type': 'multipart/form-data; boundary=----abc' },
+      },
+    ]) {
+      const blocked = await runHandle(handle, blockedOpts);
+      expect(blocked.response.status).toBe(403);
+      expect(blocked.response.headers.get('cache-control')).toBe('private, no-store');
+      expect(((await blocked.response.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    }
   } finally {
     store.close();
   }
@@ -354,7 +464,7 @@ test('Auth & API Key REST endpoints enforce full lifecycle, rate limit, RBAC, an
   const firstToken = cookieJar.get(sessionCookie);
   expect(typeof firstToken).toBe('string');
 
-  // Second setup returns 403 SETUP_ALREADY_COMPLETED.
+  // Second setup returns 403 SETUP_ALREADY_COMPLETED (even with an empty body).
   const setupAgain = await setupApiPost({
     request: new Request('http://127.0.0.1:8787/api/auth/setup', {
       method: 'POST',
@@ -367,6 +477,19 @@ test('Auth & API Key REST endpoints enforce full lifecycle, rate limit, RBAC, an
   } as unknown as Parameters<typeof setupApiPost>[0]);
   expect(setupAgain.status).toBe(403);
   expect(((await setupAgain.json()) as { error: { code: string } }).error.code).toBe('SETUP_ALREADY_COMPLETED');
+
+  const setupEmptyAgain = await setupApiPost({
+    request: new Request('http://127.0.0.1:8787/api/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }),
+    url: new URL('http://127.0.0.1:8787/api/auth/setup'),
+    cookies: makeCookies(),
+    getClientAddress: () => '127.0.0.1',
+  } as unknown as Parameters<typeof setupApiPost>[0]);
+  expect(setupEmptyAgain.status).toBe(403);
+  expect(((await setupEmptyAgain.json()) as { error: { code: string } }).error.code).toBe('SETUP_ALREADY_COMPLETED');
 
   // 2. Rate limit on POST /api/auth/login returns 429 + Retry-After after 10 failures.
   for (let i = 0; i < 10; i++) {
@@ -594,4 +717,67 @@ test('Auth & API Key REST endpoints enforce full lifecycle, rate limit, RBAC, an
   } finally {
     store.close();
   }
+});
+
+test('Rate-limited /login form action returns 429 + Retry-After without throwing header_already_set', async () => {
+  const dir = await makeTempDir();
+  process.env.FORGE_DATA_DIR = dir;
+  const store = openAuthStore({ dataDirectory: dir });
+  try {
+    await store.bootstrapAdmin({
+      username: 'formboss',
+      email: 'formboss@forge.test',
+      password: 'formboss-password-123',
+    });
+  } finally {
+    store.close();
+  }
+
+  const submitFormLogin = async (password: string) => {
+    const setHeadersMap = new Map<string, string>();
+    // Simulate createDashboardHandle having already set cache-control: private, no-store,
+    // and SvelteKit throwing header_already_set if any header key is set a second time.
+    const strictSetHeaders = (headers: Record<string, string>) => {
+      for (const [key, value] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (setHeadersMap.has(lower)) {
+          throw new Error(`header_already_set: \`${lower}\` header is already set`);
+        }
+        setHeadersMap.set(lower, value);
+      }
+    };
+    strictSetHeaders({ 'cache-control': 'private, no-store' });
+
+    const body = new URLSearchParams({ identifier: 'formboss', password });
+    const result = await loginPageActions.default({
+      request: new Request('http://127.0.0.1:8787/login', {
+        method: 'POST',
+        headers: {
+          origin: 'http://127.0.0.1:8787',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body,
+      }),
+      url: new URL('http://127.0.0.1:8787/login'),
+      cookies: {
+        get: () => undefined,
+        set: () => {},
+        delete: () => {},
+      },
+      getClientAddress: () => '10.99.88.77',
+      setHeaders: strictSetHeaders,
+    } as unknown as Parameters<NonNullable<typeof loginPageActions.default>>[0]);
+
+    return { result, headers: setHeadersMap };
+  };
+
+  for (let i = 0; i < 10; i++) {
+    const attempt = await submitFormLogin(`wrong-password-${i}`);
+    expect((attempt.result as { status?: number })?.status).toBe(401);
+  }
+
+  const rateLimited = await submitFormLogin('formboss-password-123');
+  expect((rateLimited.result as { status?: number })?.status).toBe(429);
+  expect(rateLimited.headers.get('cache-control')).toBe('private, no-store');
+  expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
 });

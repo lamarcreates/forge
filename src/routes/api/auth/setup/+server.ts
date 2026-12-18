@@ -6,6 +6,12 @@ import { handleAuthStoreError, readJsonBody } from '#lib/server/forge/http';
 import { extractClientIp } from '#lib/server/forge/rate-limit';
 
 export const POST: RequestHandler = async (event) => {
+  const store = getAuthStore();
+  await store.ensureEnvAdmin();
+  if (store.hasUsers()) {
+    return authErrorResponse(403, 'SETUP_ALREADY_COMPLETED', 'Initial setup has already been completed.');
+  }
+
   const parsed = await readJsonBody(event.request);
   if (!parsed.ok) return parsed.response;
 
@@ -18,7 +24,6 @@ export const POST: RequestHandler = async (event) => {
   }
 
   try {
-    const store = getAuthStore();
     const result = await store.bootstrapAdmin(
       {
         username,

@@ -44,6 +44,11 @@ test('passcodes are exact and redirects stay on the dashboard', async () => {
     '/login',
     '/logout',
     '/setup',
+    '/login/',
+    '/logout/',
+    '/setup/',
+    '/setup///',
+    '/login/?next=%2Flogin%2F',
   ])
     expect(loginDestination(destination)).toBe('/');
 });

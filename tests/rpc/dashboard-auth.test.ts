@@ -165,11 +165,16 @@ test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to Colle
     authenticateApiKey: (key) => store.authenticateApiKey(key),
   });
 
-  const rpcViaHandle = async (body: string, options: { cookie?: string; bearer?: string } = {}) => {
+  const rpcViaHandle = async (
+    body: string,
+    options: { cookie?: string; bearer?: string; origin?: string | null; secFetchSite?: string } = {},
+  ) => {
     const headers = new Headers({
       'content-type': 'application/ndjson',
-      origin: 'http://127.0.0.1:8787',
     });
+    if (options.origin === undefined) headers.set('origin', 'http://127.0.0.1:8787');
+    else if (options.origin !== null) headers.set('origin', options.origin);
+    if (options.secFetchSite) headers.set('sec-fetch-site', options.secFetchSite);
     if (options.bearer) headers.set('authorization', `Bearer ${options.bearer}`);
     const req = new Request('http://127.0.0.1:8787/rpc', { method: 'POST', headers, body });
     const event = {
@@ -181,11 +186,10 @@ test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to Colle
       setHeaders: () => {},
     } as unknown as Parameters<typeof handle>[0]['event'];
 
-    const res = await handle({
+    return handle({
       event,
       resolve: (ev) => hub.handler(ev.request, !ev.locals.dashboardAuthenticated),
     });
-    return res.text();
   };
 
   try {
@@ -201,27 +205,48 @@ test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to Colle
     });
 
     const device = { id: 'forge-box', name: 'Forge Private Box', platform: 'linux' };
-    // Unauthenticated collector pairing & sync succeed via /collector.
-    const registered = await rpcViaHandle(message('RegisterDevice', { device, pairingSecret }));
+    // Unauthenticated collector pairing & sync succeed via /collector (even without Origin).
+    const registered = await (
+      await rpcViaHandle(message('RegisterDevice', { device, pairingSecret }), { origin: null })
+    ).text();
     const deviceToken = (JSON.parse(registered.trim()) as { exit?: { value?: { token?: string } } }).exit?.value?.token;
     expect(typeof deviceToken).toBe('string');
     expect(
-      await rpcViaHandle(
-        message('SyncUsage', { deviceId: device.id, token: deviceToken, batch: { device, events: [] } }),
-      ),
+      await (
+        await rpcViaHandle(
+          message('SyncUsage', { deviceId: device.id, token: deviceToken, batch: { device, events: [] } }),
+          { origin: null },
+        )
+      ).text(),
     ).toContain('accepted');
 
     // Unauthenticated & API-key-only POST /rpc cannot read dashboard GetDevices or borrow browser pricing grant.
-    expect(await rpcViaHandle(message('GetDevices'))).not.toContain('Forge Private Box');
-    expect(await rpcViaHandle(message('GetDevices'), { bearer: secretKey })).not.toContain('Forge Private Box');
+    expect(await (await rpcViaHandle(message('GetDevices'))).text()).not.toContain('Forge Private Box');
+    expect(await (await rpcViaHandle(message('GetDevices'), { bearer: secretKey })).text()).not.toContain(
+      'Forge Private Box',
+    );
     expect(
-      await rpcViaHandle(message('SetPricingRule', { rule: { model: 'test', kind: 'free' }, adminSecret: '' }), {
-        bearer: secretKey,
-      }),
+      await (
+        await rpcViaHandle(message('SetPricingRule', { rule: { model: 'test', kind: 'free' }, adminSecret: '' }), {
+          bearer: secretKey,
+        })
+      ).text(),
     ).toContain('Unauthorized');
 
+    // Cookie-authenticated POST /rpc with Sec-Fetch-Site: cross-site (no Origin) is rejected 403 + private, no-store.
+    const crossSiteRpc = await rpcViaHandle(message('GetDevices'), {
+      cookie: boot.token,
+      origin: null,
+      secFetchSite: 'cross-site',
+    });
+    expect(crossSiteRpc.status).toBe(403);
+    expect(crossSiteRpc.headers.get('cache-control')).toBe('private, no-store');
+    expect(await crossSiteRpc.text()).not.toContain('Forge Private Box');
+
     // Authenticated browser session unlocks dashboard UsageRpc.
-    expect(await rpcViaHandle(message('GetDevices'), { cookie: boot.token })).toContain('Forge Private Box');
+    expect(await (await rpcViaHandle(message('GetDevices'), { cookie: boot.token })).text()).toContain(
+      'Forge Private Box',
+    );
   } finally {
     store.close();
     await hub.dispose();
