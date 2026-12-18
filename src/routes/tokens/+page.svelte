@@ -2,12 +2,20 @@
   import { afterNavigate, goto } from '$app/navigation';
   import { Effect, Layer } from 'effect';
   import { onMount } from 'svelte';
+  import { forgeApi, isAbortError } from '#lib/client/forge-api';
+  import SubscriptionQuotaPanel from '#lib/components/forge/SubscriptionQuotaPanel.svelte';
   import { TabAtomRegistryLayer } from '#lib/ui/atoms';
   import { mountEffectUi, type MountedEffectUi } from '#lib/ui/mount';
   import { DashboardRpc } from '#lib/ui/services/dashboard-rpc';
   import { parseWorkbenchUrl, UrlNavigator } from '#lib/ui/workbench/url';
   import { WorkbenchMessage, WorkbenchPage } from '#lib/ui/workbench/WorkbenchPage';
+  import type { PageProps } from './$types';
   import './workbench.css';
+
+  let { data }: PageProps = $props();
+
+  let subscriptionsData = $derived(data.subscriptionsData);
+  const canManage = $derived(data.user?.role === 'admin' || data.user?.role === 'operator');
 
   let container: HTMLDivElement;
   let mounted: MountedEffectUi<{}, typeof WorkbenchMessage.Type> | undefined;
@@ -43,9 +51,68 @@
     if (!to || to.route.id !== '/tokens' || type === 'goto') return;
     mounted?.send(WorkbenchMessage.ChangedPopState({ url: parseWorkbenchUrl(to.url.search) }));
   });
+
+  $effect(() => {
+    if (typeof document === 'undefined' || subscriptionsData === null) return;
+    let controller: AbortController | null = null;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const poll = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        subscriptionsData = await forgeApi.listSubscriptions(undefined, { signal: controller.signal });
+      } catch (err) {
+        if (isAbortError(err)) return;
+      }
+    };
+
+    const start = () => {
+      if (timer !== undefined) return;
+      timer = setInterval(() => {
+        if (!document.hidden) void poll();
+      }, 30_000);
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else {
+        void poll();
+        start();
+      }
+    };
+
+    if (!document.hidden) start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+      controller?.abort();
+    };
+  });
 </script>
 
 <svelte:head><title>Tokens · Forge</title></svelte:head>
+
+{#if subscriptionsData !== null}
+  <section class="tokens-subs-band" aria-label="Subscription Quotas">
+    <div class="tokens-subs-inner">
+      <SubscriptionQuotaPanel
+        subscriptions={subscriptionsData.subscriptions}
+        summary={subscriptionsData.summary}
+        variant="full"
+        {canManage}
+        title="Subscription Quotas"
+      />
+    </div>
+  </section>
+{/if}
+
 <div bind:this={container}>
   <div class="usage-app">
     <main class="wb-wrap wb-main">

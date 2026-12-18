@@ -5,6 +5,7 @@ export const settingsSections = [
   { href: '/settings', label: 'General' },
   { href: '/settings/account', label: 'Account' },
   { href: '/settings/api-keys', label: 'API Keys' },
+  { href: '/settings/subscriptions', label: 'Subscriptions' },
   { href: '/settings/pricing', label: 'Pricing' },
   { href: '/settings/devices', label: 'Devices' },
   { href: '/settings/data', label: 'Data' },
