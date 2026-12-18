@@ -148,6 +148,10 @@ interface ApiKeyRow {
   revoked_at: string | null;
 }
 
+interface ApiKeyWithCreatorRow extends ApiKeyRow {
+  creator_role: ForgeUserRole | null;
+}
+
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TOUCH_DEBOUNCE_MS = 60_000;
@@ -908,6 +912,25 @@ export const openAuthStore = (options: AuthStoreOptions = {}): AuthStore => {
         db.query('UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(nowIso, id);
       }
 
+      if (nextRole === 'viewer') {
+        db.query('UPDATE api_keys SET revoked_at = ? WHERE created_by_user_id = ? AND revoked_at IS NULL').run(
+          nowIso,
+          id,
+        );
+      } else if (existing.role === 'admin' && nextRole === 'operator') {
+        const activeKeys = db
+          .query<{ id: string; scopes: string }, [string]>(
+            'SELECT id, scopes FROM api_keys WHERE created_by_user_id = ? AND revoked_at IS NULL',
+          )
+          .all(id);
+        const revokeKeyStmt = db.query('UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL');
+        for (const key of activeKeys) {
+          if (parseScopesColumn(key.scopes).includes('admin')) {
+            revokeKeyStmt.run(nowIso, key.id);
+          }
+        }
+      }
+
       return {
         id: existing.id,
         username: existing.username,
@@ -1099,7 +1122,7 @@ export const openAuthStore = (options: AuthStoreOptions = {}): AuthStore => {
     const keyHash = sha256Hex(rawKey);
     const nowIso = new Date(now).toISOString();
     const row = db
-      .query<ApiKeyRow, [string, string]>(
+      .query<ApiKeyWithCreatorRow, [string, string]>(
         `SELECT
            k.id,
            k.name,
@@ -1110,7 +1133,8 @@ export const openAuthStore = (options: AuthStoreOptions = {}): AuthStore => {
            k.created_at,
            k.last_used_at,
            k.expires_at,
-           k.revoked_at
+           k.revoked_at,
+           u.role AS creator_role
          FROM api_keys k
          LEFT JOIN users u ON u.id = k.created_by_user_id
          WHERE k.key_hash = ?
@@ -1122,6 +1146,12 @@ export const openAuthStore = (options: AuthStoreOptions = {}): AuthStore => {
       .get(keyHash, nowIso);
 
     if (!row) return null;
+    if (row.creator_role === 'viewer') return null;
+
+    const scopes = parseScopesColumn(row.scopes);
+    if (scopes.includes('admin') && row.creator_role !== null && row.creator_role !== 'admin') {
+      return null;
+    }
 
     let lastUsedAt = row.last_used_at;
     const lastUsedMs = row.last_used_at ? Date.parse(row.last_used_at) : Number.NaN;

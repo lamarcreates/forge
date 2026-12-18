@@ -93,10 +93,38 @@ const formatDurationLabel = (windowSeconds: number): string => {
   return `${windowSeconds}s Window`;
 };
 
+const MAX_FINITE_PERCENT = 1_000_000;
+
+const roundScaled = (value: number, scale: number): number => {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = value * scale;
+  if (!Number.isFinite(scaled)) return value;
+  return Math.round(scaled) / scale;
+};
+
 const roundUsageValue = (value: number, unit: SubscriptionQuotaUnit): number => {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  if (unit === 'tokens' || unit === 'requests') return Math.round(value);
-  return Math.round(value * 10_000) / 10_000;
+  if (unit === 'tokens' || unit === 'requests') {
+    const rounded = Math.round(value);
+    return Number.isFinite(rounded) ? rounded : value;
+  }
+  return roundScaled(value, 10_000);
+};
+
+const computePercentUsed = (used: number, limit: number): number => {
+  if (!Number.isFinite(used) || used <= 0 || !Number.isFinite(limit) || limit <= 0) return 0;
+  const scaled = (used / limit) * 1000;
+  if (!Number.isFinite(scaled)) return MAX_FINITE_PERCENT;
+  return Math.max(0, Math.round(scaled) / 10);
+};
+
+const computePercentRemaining = (used: number, limit: number): number => {
+  if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(used)) return 0;
+  if (used >= limit) return 0;
+  if (used <= 0) return 100;
+  const scaled = ((limit - used) / limit) * 1000;
+  if (!Number.isFinite(scaled)) return 0;
+  return Math.min(100, Math.max(0, Math.round(scaled) / 10));
 };
 
 const classifySubscriptionStatus = (percentUsed: number): SubscriptionHealthStatus => {
@@ -391,9 +419,10 @@ const buildWindowView = (
   }
 
   const used = roundUsageValue(rawUsed, params.unit);
-  const remaining = roundUsageValue(Math.max(0, params.limit - used), params.unit);
-  const percentUsed = Math.max(0, Math.round((used / params.limit) * 1000) / 10);
-  const percentRemaining = Math.min(100, Math.max(0, Math.round(((params.limit - used) / params.limit) * 1000) / 10));
+  const safeLimit = Number.isFinite(params.limit) && params.limit > 0 ? params.limit : 0;
+  const remaining = safeLimit > 0 ? roundUsageValue(Math.max(0, safeLimit - used), params.unit) : 0;
+  const percentUsed = computePercentUsed(used, safeLimit);
+  const percentRemaining = computePercentRemaining(used, safeLimit);
   const status = classifySubscriptionStatus(percentUsed);
   const resetAt = new Date(resetMs).toISOString();
   const resetsInSeconds = Math.max(0, Math.ceil((resetMs - params.nowMs) / 1000));
@@ -448,13 +477,16 @@ export const computeSubscriptionView = (
       : undefined;
 
   const thirtyDayAgg = aggregateUsageEventsForHarness(db, row.harness, nowMs - THIRTY_DAYS_MS, nowMs);
-  let apiEquivalentUsd = Math.round(thirtyDayAgg.costUsd * 10_000) / 10_000;
+  let apiEquivalentUsd = roundScaled(Math.max(0, thirtyDayAgg.costUsd), 10_000);
   if (apiEquivalentUsd === 0 && row.quota_unit === 'usd' && primaryWindow.source === 'override') {
-    apiEquivalentUsd = Math.round(primaryWindow.used * 10_000) / 10_000;
+    apiEquivalentUsd = roundScaled(Math.max(0, primaryWindow.used), 10_000);
   }
 
-  const valueRatio =
-    row.monthly_price_usd > 0 ? Math.round((apiEquivalentUsd / row.monthly_price_usd) * 100) / 100 : null;
+  let valueRatio: number | null = null;
+  if (Number.isFinite(row.monthly_price_usd) && row.monthly_price_usd > 0) {
+    const ratio = apiEquivalentUsd / row.monthly_price_usd;
+    valueRatio = Number.isFinite(ratio) ? roundScaled(ratio, 100) : MAX_FINITE_PERCENT;
+  }
 
   return {
     id: row.id,
@@ -535,8 +567,8 @@ export const listSubscriptions = (
     subscriptions,
     summary: {
       totalActive,
-      totalMonthlyCostUsd: Math.round(totalMonthlyCostUsd * 100) / 100,
-      totalApiEquivalentUsd: Math.round(totalApiEquivalentUsd * 10_000) / 10_000,
+      totalMonthlyCostUsd: roundScaled(totalMonthlyCostUsd, 100),
+      totalApiEquivalentUsd: roundScaled(totalApiEquivalentUsd, 10_000),
       warningCount,
       criticalCount,
       exhaustedCount,

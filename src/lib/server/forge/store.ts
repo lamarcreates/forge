@@ -745,7 +745,7 @@ export interface ForgeStore {
   failJob: (id: string, input: ForgeJobFailInput, nowMs?: number, options?: JobLeaseAuthOptions) => ForgeJob;
   cancelJob: (id: string, reason?: string | null, actor?: string | null, nowMs?: number) => ForgeJob;
   retryJob: (id: string, actor?: string | null, nowMs?: number) => ForgeJob;
-  getQueueStats: (window?: QueueStatsWindow, nowMs?: number) => QueueStatsResponse;
+  getQueueStats: (window?: QueueStatsWindow, nowMs?: number, restrictMachineId?: string | null) => QueueStatsResponse;
 
   listSubscriptions: (filters?: SubscriptionListFilters, nowMs?: number) => SubscriptionListResponse;
   createSubscription: (input: SubscriptionCreateInput, nowMs?: number) => SubscriptionView;
@@ -1798,6 +1798,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
           `Machine "${id}" is currently online. Pass ?force=true to force deletion.`,
         );
       }
+
+      reclaimExpiredLeasesTx(nowIso);
 
       const activeJobs = db
         .query<{ id: string }, [string]>(
@@ -3028,14 +3030,28 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     });
   };
 
-  const getQueueStats = (window: QueueStatsWindow = '24h', nowMs: number = Date.now()): QueueStatsResponse => {
+  const getQueueStats = (
+    window: QueueStatsWindow = '24h',
+    nowMs: number = Date.now(),
+    restrictMachineId?: string | null,
+  ): QueueStatsResponse => {
     maybeReclaimExpiredLeases(new Date(nowMs).toISOString());
+    const scopedMachineId = restrictMachineId?.trim() || null;
 
-    const statusRows = db
-      .query<{ status: ForgeJobStatus; count: number }, []>(
-        'SELECT status, COUNT(*) AS count FROM forge_jobs GROUP BY status',
-      )
-      .all();
+    const statusRows = scopedMachineId
+      ? db
+          .query<{ status: ForgeJobStatus; count: number }, [string, string]>(
+            `SELECT status, COUNT(*) AS count
+             FROM forge_jobs
+             WHERE assigned_machine_id = ? OR target_machine_id = ?
+             GROUP BY status`,
+          )
+          .all(scopedMachineId, scopedMachineId)
+      : db
+          .query<{ status: ForgeJobStatus; count: number }, []>(
+            'SELECT status, COUNT(*) AS count FROM forge_jobs GROUP BY status',
+          )
+          .all();
 
     const statusMap = new Map<ForgeJobStatus, number>();
     for (const row of statusRows) statusMap.set(row.status, row.count);
@@ -3050,9 +3066,16 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       deadLetter: statusMap.get('dead_letter') ?? 0,
     };
 
-    const queuedPriorities = db
-      .query<{ priority: number }, []>("SELECT priority FROM forge_jobs WHERE status = 'queued'")
-      .all();
+    const queuedPriorities = scopedMachineId
+      ? db
+          .query<{ priority: number }, [string, string]>(
+            `SELECT priority
+             FROM forge_jobs
+             WHERE status = 'queued'
+               AND (assigned_machine_id = ? OR target_machine_id = ?)`,
+          )
+          .all(scopedMachineId, scopedMachineId)
+      : db.query<{ priority: number }, []>("SELECT priority FROM forge_jobs WHERE status = 'queued'").all();
     let critical = 0;
     let high = 0;
     let normal = 0;
@@ -3064,27 +3087,52 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       else low += 1;
     }
 
-    const machineRows = db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
-    const machineSlotCounts = db
-      .query<{ machine_id: string; total_slots: number }, []>(
-        `SELECT assigned_machine_id AS machine_id,
-                COUNT(*) AS total_slots
-         FROM forge_jobs
-         WHERE assigned_machine_id IS NOT NULL
-           AND status IN ('leased', 'running')
-         GROUP BY assigned_machine_id`,
-      )
-      .all();
+    const machineRows = scopedMachineId
+      ? db
+          .query<MachineRow, [string]>('SELECT * FROM machines WHERE id = ? ORDER BY display_name ASC, id ASC')
+          .all(scopedMachineId)
+      : db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
+    const machineSlotCounts = scopedMachineId
+      ? db
+          .query<{ machine_id: string; total_slots: number }, [string]>(
+            `SELECT assigned_machine_id AS machine_id,
+                    COUNT(*) AS total_slots
+             FROM forge_jobs
+             WHERE assigned_machine_id = ?
+               AND status IN ('leased', 'running')
+             GROUP BY assigned_machine_id`,
+          )
+          .all(scopedMachineId)
+      : db
+          .query<{ machine_id: string; total_slots: number }, []>(
+            `SELECT assigned_machine_id AS machine_id,
+                    COUNT(*) AS total_slots
+             FROM forge_jobs
+             WHERE assigned_machine_id IS NOT NULL
+               AND status IN ('leased', 'running')
+             GROUP BY assigned_machine_id`,
+          )
+          .all();
     const slotMap = new Map(machineSlotCounts.map((r) => [r.machine_id, r.total_slots]));
 
-    const runningWorkloadRows = db
-      .query<{ machine_id: string; count: number }, []>(
-        `SELECT machine_id, COUNT(*) AS count
-         FROM workloads
-         WHERE status = 'running'
-         GROUP BY machine_id`,
-      )
-      .all();
+    const runningWorkloadRows = scopedMachineId
+      ? db
+          .query<{ machine_id: string; count: number }, [string]>(
+            `SELECT machine_id, COUNT(*) AS count
+             FROM workloads
+             WHERE machine_id = ?
+               AND status = 'running'
+             GROUP BY machine_id`,
+          )
+          .all(scopedMachineId)
+      : db
+          .query<{ machine_id: string; count: number }, []>(
+            `SELECT machine_id, COUNT(*) AS count
+             FROM workloads
+             WHERE status = 'running'
+             GROUP BY machine_id`,
+          )
+          .all();
     const runningWorkloadsMap = new Map(runningWorkloadRows.map((r) => [r.machine_id, r.count]));
 
     const machines: QueueMachineSlot[] = machineRows.map((mRow) => {
@@ -3141,14 +3189,25 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       });
     }
 
-    const eventRows = db
-      .query<{ event_type: ForgeJobEventType; created_at: string }, [string]>(
-        `SELECT event_type, created_at
-         FROM forge_job_events
-         WHERE created_at >= ?
-           AND event_type IN ('enqueued', 'completed', 'failed')`,
-      )
-      .all(windowStartIso);
+    const eventRows = scopedMachineId
+      ? db
+          .query<{ event_type: ForgeJobEventType; created_at: string }, [string, string, string]>(
+            `SELECT e.event_type, e.created_at
+             FROM forge_job_events e
+             INNER JOIN forge_jobs j ON j.id = e.job_id
+             WHERE e.created_at >= ?
+               AND e.event_type IN ('enqueued', 'completed', 'failed')
+               AND (j.assigned_machine_id = ? OR j.target_machine_id = ?)`,
+          )
+          .all(windowStartIso, scopedMachineId, scopedMachineId)
+      : db
+          .query<{ event_type: ForgeJobEventType; created_at: string }, [string]>(
+            `SELECT event_type, created_at
+             FROM forge_job_events
+             WHERE created_at >= ?
+               AND event_type IN ('enqueued', 'completed', 'failed')`,
+          )
+          .all(windowStartIso);
 
     for (const ev of eventRows) {
       const ts = Date.parse(ev.created_at);
@@ -3160,14 +3219,27 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       else if (ev.event_type === 'failed') bucket.failed += 1;
     }
 
-    const timingRows = db
-      .query<{ created_at: string; started_at: string | null; completed_at: string | null }, [string]>(
-        `SELECT created_at, started_at, completed_at
-         FROM forge_jobs
-         WHERE updated_at >= ?
-           AND started_at IS NOT NULL`,
-      )
-      .all(windowStartIso);
+    const timingRows = scopedMachineId
+      ? db
+          .query<
+            { created_at: string; started_at: string | null; completed_at: string | null },
+            [string, string, string]
+          >(
+            `SELECT created_at, started_at, completed_at
+             FROM forge_jobs
+             WHERE updated_at >= ?
+               AND started_at IS NOT NULL
+               AND (assigned_machine_id = ? OR target_machine_id = ?)`,
+          )
+          .all(windowStartIso, scopedMachineId, scopedMachineId)
+      : db
+          .query<{ created_at: string; started_at: string | null; completed_at: string | null }, [string]>(
+            `SELECT created_at, started_at, completed_at
+             FROM forge_jobs
+             WHERE updated_at >= ?
+               AND started_at IS NOT NULL`,
+          )
+          .all(windowStartIso);
 
     let waitSum = 0;
     let waitCount = 0;

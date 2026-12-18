@@ -110,6 +110,8 @@ const hasControlChars = (value: string): boolean => {
 };
 
 const ISO_TZ_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const MIN_SUBSCRIPTION_LIMIT = 1e-6;
+const MAX_SUBSCRIPTION_NUMBER = 1e15;
 
 function invalid(message: string, details?: unknown): never {
   throw new ForgeStoreError('INVALID_INPUT', 400, message, details);
@@ -694,32 +696,24 @@ export const validateSubscriptionCreateBody = (body: JsonObject): SubscriptionCr
 
   const resetAt = body.resetAt !== undefined ? validateIsoTimestamp(body.resetAt, 'resetAt') : undefined;
   const quotaUnit: SubscriptionQuotaUnit = validateEnum(body.quotaUnit, SUBSCRIPTION_QUOTA_UNITS, 'quotaUnit');
-  if (typeof body.quotaLimit !== 'number' || !Number.isFinite(body.quotaLimit) || body.quotaLimit <= 0) {
-    invalid('quotaLimit must be a finite number greater than 0.');
-  }
-  const quotaLimit = body.quotaLimit;
+  const quotaLimit = validateBoundedNumber(
+    body.quotaLimit,
+    'quotaLimit',
+    MIN_SUBSCRIPTION_LIMIT,
+    MAX_SUBSCRIPTION_NUMBER,
+  );
 
   let monthlyPriceUsd = 0;
   if (body.monthlyPriceUsd !== undefined) {
-    if (
-      typeof body.monthlyPriceUsd !== 'number' ||
-      !Number.isFinite(body.monthlyPriceUsd) ||
-      body.monthlyPriceUsd < 0
-    ) {
-      invalid('monthlyPriceUsd must be a finite non-negative number.');
-    }
-    monthlyPriceUsd = body.monthlyPriceUsd;
+    monthlyPriceUsd = validateBoundedNumber(body.monthlyPriceUsd, 'monthlyPriceUsd', 0, MAX_SUBSCRIPTION_NUMBER);
   }
 
   let overrideUsed: number | null | undefined;
   if (body.overrideUsed !== undefined) {
-    if (body.overrideUsed === null) {
-      overrideUsed = null;
-    } else if (typeof body.overrideUsed !== 'number' || !Number.isFinite(body.overrideUsed) || body.overrideUsed < 0) {
-      invalid('overrideUsed must be null or a finite non-negative number.');
-    } else {
-      overrideUsed = body.overrideUsed;
-    }
+    overrideUsed =
+      body.overrideUsed === null
+        ? null
+        : validateBoundedNumber(body.overrideUsed, 'overrideUsed', 0, MAX_SUBSCRIPTION_NUMBER);
   }
 
   const secondaryWindowLabel = validateOptionalNullableString(body.secondaryWindowLabel, 'secondaryWindowLabel', 64);
@@ -738,17 +732,15 @@ export const validateSubscriptionCreateBody = (body: JsonObject): SubscriptionCr
   }
   let secondaryQuotaLimit: number | null | undefined;
   if (body.secondaryQuotaLimit !== undefined) {
-    if (body.secondaryQuotaLimit === null) {
-      secondaryQuotaLimit = null;
-    } else if (
-      typeof body.secondaryQuotaLimit !== 'number' ||
-      !Number.isFinite(body.secondaryQuotaLimit) ||
-      body.secondaryQuotaLimit <= 0
-    ) {
-      invalid('secondaryQuotaLimit must be null or a finite number greater than 0.');
-    } else {
-      secondaryQuotaLimit = body.secondaryQuotaLimit;
-    }
+    secondaryQuotaLimit =
+      body.secondaryQuotaLimit === null
+        ? null
+        : validateBoundedNumber(
+            body.secondaryQuotaLimit,
+            'secondaryQuotaLimit',
+            MIN_SUBSCRIPTION_LIMIT,
+            MAX_SUBSCRIPTION_NUMBER,
+          );
   }
 
   const hasSecWindow = secondaryWindowSeconds !== undefined && secondaryWindowSeconds !== null;
@@ -759,17 +751,10 @@ export const validateSubscriptionCreateBody = (body: JsonObject): SubscriptionCr
 
   let secondaryOverrideUsed: number | null | undefined;
   if (body.secondaryOverrideUsed !== undefined) {
-    if (body.secondaryOverrideUsed === null) {
-      secondaryOverrideUsed = null;
-    } else if (
-      typeof body.secondaryOverrideUsed !== 'number' ||
-      !Number.isFinite(body.secondaryOverrideUsed) ||
-      body.secondaryOverrideUsed < 0
-    ) {
-      invalid('secondaryOverrideUsed must be null or a finite non-negative number.');
-    } else {
-      secondaryOverrideUsed = body.secondaryOverrideUsed;
-    }
+    secondaryOverrideUsed =
+      body.secondaryOverrideUsed === null
+        ? null
+        : validateBoundedNumber(body.secondaryOverrideUsed, 'secondaryOverrideUsed', 0, MAX_SUBSCRIPTION_NUMBER);
   }
 
   const secondaryResetAt =
@@ -820,33 +805,20 @@ export const validateSubscriptionPatchBody = (body: JsonObject): SubscriptionPat
   const resetAt = body.resetAt !== undefined ? validateIsoTimestamp(body.resetAt, 'resetAt') : undefined;
   const quotaUnit =
     body.quotaUnit !== undefined ? validateEnum(body.quotaUnit, SUBSCRIPTION_QUOTA_UNITS, 'quotaUnit') : undefined;
-  let quotaLimit: number | undefined;
-  if (body.quotaLimit !== undefined) {
-    if (typeof body.quotaLimit !== 'number' || !Number.isFinite(body.quotaLimit) || body.quotaLimit <= 0) {
-      invalid('quotaLimit must be a finite number greater than 0.');
-    }
-    quotaLimit = body.quotaLimit;
-  }
-  let monthlyPriceUsd: number | undefined;
-  if (body.monthlyPriceUsd !== undefined) {
-    if (
-      typeof body.monthlyPriceUsd !== 'number' ||
-      !Number.isFinite(body.monthlyPriceUsd) ||
-      body.monthlyPriceUsd < 0
-    ) {
-      invalid('monthlyPriceUsd must be a finite non-negative number.');
-    }
-    monthlyPriceUsd = body.monthlyPriceUsd;
-  }
+  const quotaLimit =
+    body.quotaLimit !== undefined
+      ? validateBoundedNumber(body.quotaLimit, 'quotaLimit', MIN_SUBSCRIPTION_LIMIT, MAX_SUBSCRIPTION_NUMBER)
+      : undefined;
+  const monthlyPriceUsd =
+    body.monthlyPriceUsd !== undefined
+      ? validateBoundedNumber(body.monthlyPriceUsd, 'monthlyPriceUsd', 0, MAX_SUBSCRIPTION_NUMBER)
+      : undefined;
   let overrideUsed: number | null | undefined;
   if (body.overrideUsed !== undefined) {
-    if (body.overrideUsed === null) {
-      overrideUsed = null;
-    } else if (typeof body.overrideUsed !== 'number' || !Number.isFinite(body.overrideUsed) || body.overrideUsed < 0) {
-      invalid('overrideUsed must be null or a finite non-negative number.');
-    } else {
-      overrideUsed = body.overrideUsed;
-    }
+    overrideUsed =
+      body.overrideUsed === null
+        ? null
+        : validateBoundedNumber(body.overrideUsed, 'overrideUsed', 0, MAX_SUBSCRIPTION_NUMBER);
   }
   const secondaryWindowLabel = validateOptionalNullableString(body.secondaryWindowLabel, 'secondaryWindowLabel', 64);
   let secondaryWindowSeconds: number | null | undefined;
@@ -858,31 +830,22 @@ export const validateSubscriptionPatchBody = (body: JsonObject): SubscriptionPat
   }
   let secondaryQuotaLimit: number | null | undefined;
   if (body.secondaryQuotaLimit !== undefined) {
-    if (body.secondaryQuotaLimit === null) {
-      secondaryQuotaLimit = null;
-    } else if (
-      typeof body.secondaryQuotaLimit !== 'number' ||
-      !Number.isFinite(body.secondaryQuotaLimit) ||
-      body.secondaryQuotaLimit <= 0
-    ) {
-      invalid('secondaryQuotaLimit must be null or a finite number greater than 0.');
-    } else {
-      secondaryQuotaLimit = body.secondaryQuotaLimit;
-    }
+    secondaryQuotaLimit =
+      body.secondaryQuotaLimit === null
+        ? null
+        : validateBoundedNumber(
+            body.secondaryQuotaLimit,
+            'secondaryQuotaLimit',
+            MIN_SUBSCRIPTION_LIMIT,
+            MAX_SUBSCRIPTION_NUMBER,
+          );
   }
   let secondaryOverrideUsed: number | null | undefined;
   if (body.secondaryOverrideUsed !== undefined) {
-    if (body.secondaryOverrideUsed === null) {
-      secondaryOverrideUsed = null;
-    } else if (
-      typeof body.secondaryOverrideUsed !== 'number' ||
-      !Number.isFinite(body.secondaryOverrideUsed) ||
-      body.secondaryOverrideUsed < 0
-    ) {
-      invalid('secondaryOverrideUsed must be null or a finite non-negative number.');
-    } else {
-      secondaryOverrideUsed = body.secondaryOverrideUsed;
-    }
+    secondaryOverrideUsed =
+      body.secondaryOverrideUsed === null
+        ? null
+        : validateBoundedNumber(body.secondaryOverrideUsed, 'secondaryOverrideUsed', 0, MAX_SUBSCRIPTION_NUMBER);
   }
   const secondaryResetAt =
     body.secondaryResetAt !== undefined ? validateIsoTimestamp(body.secondaryResetAt, 'secondaryResetAt') : undefined;
@@ -925,18 +888,22 @@ export const validateAgentSubscriptionsBody = (body: JsonObject): SubscriptionSn
     const planName =
       raw.planName !== undefined ? validateRequiredString(raw.planName, `snapshots[${idx}].planName`, 128) : undefined;
     const accountLabel = validateOptionalEmptyableString(raw.accountLabel, `snapshots[${idx}].accountLabel`, 128);
-    if (typeof raw.primaryUsed !== 'number' || !Number.isFinite(raw.primaryUsed) || raw.primaryUsed < 0) {
-      invalid(`snapshots[${idx}].primaryUsed must be a finite non-negative number.`);
-    }
-    const primaryUsed = raw.primaryUsed;
+    const primaryUsed = validateBoundedNumber(
+      raw.primaryUsed,
+      `snapshots[${idx}].primaryUsed`,
+      0,
+      MAX_SUBSCRIPTION_NUMBER,
+    );
 
-    let primaryLimit: number | undefined;
-    if (raw.primaryLimit !== undefined) {
-      if (typeof raw.primaryLimit !== 'number' || !Number.isFinite(raw.primaryLimit) || raw.primaryLimit <= 0) {
-        invalid(`snapshots[${idx}].primaryLimit must be a finite number greater than 0.`);
-      }
-      primaryLimit = raw.primaryLimit;
-    }
+    const primaryLimit =
+      raw.primaryLimit !== undefined
+        ? validateBoundedNumber(
+            raw.primaryLimit,
+            `snapshots[${idx}].primaryLimit`,
+            MIN_SUBSCRIPTION_LIMIT,
+            MAX_SUBSCRIPTION_NUMBER,
+          )
+        : undefined;
     const primaryResetAt =
       raw.primaryResetAt !== undefined
         ? validateIsoTimestamp(raw.primaryResetAt, `snapshots[${idx}].primaryResetAt`)
@@ -944,32 +911,23 @@ export const validateAgentSubscriptionsBody = (body: JsonObject): SubscriptionSn
 
     let secondaryUsed: number | null | undefined;
     if (raw.secondaryUsed !== undefined) {
-      if (raw.secondaryUsed === null) {
-        secondaryUsed = null;
-      } else if (
-        typeof raw.secondaryUsed !== 'number' ||
-        !Number.isFinite(raw.secondaryUsed) ||
-        raw.secondaryUsed < 0
-      ) {
-        invalid(`snapshots[${idx}].secondaryUsed must be null or a finite non-negative number.`);
-      } else {
-        secondaryUsed = raw.secondaryUsed;
-      }
+      secondaryUsed =
+        raw.secondaryUsed === null
+          ? null
+          : validateBoundedNumber(raw.secondaryUsed, `snapshots[${idx}].secondaryUsed`, 0, MAX_SUBSCRIPTION_NUMBER);
     }
 
     let secondaryLimit: number | null | undefined;
     if (raw.secondaryLimit !== undefined) {
-      if (raw.secondaryLimit === null) {
-        secondaryLimit = null;
-      } else if (
-        typeof raw.secondaryLimit !== 'number' ||
-        !Number.isFinite(raw.secondaryLimit) ||
-        raw.secondaryLimit <= 0
-      ) {
-        invalid(`snapshots[${idx}].secondaryLimit must be null or a finite number greater than 0.`);
-      } else {
-        secondaryLimit = raw.secondaryLimit;
-      }
+      secondaryLimit =
+        raw.secondaryLimit === null
+          ? null
+          : validateBoundedNumber(
+              raw.secondaryLimit,
+              `snapshots[${idx}].secondaryLimit`,
+              MIN_SUBSCRIPTION_LIMIT,
+              MAX_SUBSCRIPTION_NUMBER,
+            );
     }
 
     const secondaryResetAt =

@@ -6,6 +6,9 @@
   let { form }: PageProps = $props();
   let submitting = $state(false);
   let clientError = $state('');
+  let username = $derived(form?.username ?? '');
+  let email = $derived(form?.email ?? '');
+  let displayName = $derived(form?.displayName ?? '');
 
   const errorMessage = $derived(clientError || form?.message || '');
 </script>
@@ -76,7 +79,7 @@
         required
         minlength="3"
         maxlength="64"
-        value={form?.username ?? ''}
+        bind:value={username}
         placeholder="admin"
       />
       <span class="forge-auth-hint">3–64 characters: letters, numbers, dots, underscores, hyphens.</span>
@@ -91,7 +94,7 @@
         autocomplete="email"
         required
         maxlength="254"
-        value={form?.email ?? ''}
+        bind:value={email}
         placeholder="admin@example.com"
       />
     </div>
@@ -104,7 +107,7 @@
         type="text"
         autocomplete="name"
         maxlength="100"
-        value={form?.displayName ?? ''}
+        bind:value={displayName}
         placeholder="Fleet Admin"
       />
     </div>

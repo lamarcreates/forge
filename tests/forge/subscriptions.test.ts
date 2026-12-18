@@ -620,4 +620,62 @@ describe('Forge T3-style Subscription Usage & Quotas (F35)', () => {
       forgeStore.close();
     }
   });
+
+  test('guards extreme float arithmetic so JSON serialization never emits null for numeric fields (C1-4)', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      const subTinyLimit = store.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Tiny Limit Edge',
+          harness: 'claude',
+          billingCycle: 'rolling_5h',
+          quotaUnit: 'usd',
+          quotaLimit: 1e-308,
+          overrideUsed: 1,
+          monthlyPriceUsd: 20,
+        },
+        nowMs,
+      );
+      const subHugeValues = store.createSubscription(
+        {
+          provider: 'openai',
+          planName: 'Huge Value Edge',
+          harness: 'codex',
+          billingCycle: 'rolling_5h',
+          quotaUnit: 'usd',
+          quotaLimit: 1e308,
+          overrideUsed: 1e308,
+          monthlyPriceUsd: 1e308,
+        },
+        nowMs,
+      );
+
+      const serializedTiny = JSON.parse(JSON.stringify(subTinyLimit)) as typeof subTinyLimit;
+      expect(typeof serializedTiny.primaryWindow.percentUsed).toBe('number');
+      expect(Number.isFinite(serializedTiny.primaryWindow.percentUsed)).toBe(true);
+      expect(serializedTiny.primaryWindow.status).toBe('exhausted');
+      expect(typeof serializedTiny.primaryWindow.percentRemaining).toBe('number');
+      expect(typeof serializedTiny.apiEquivalentUsd).toBe('number');
+      expect(typeof serializedTiny.valueRatio).toBe('number');
+
+      const serializedHuge = JSON.parse(JSON.stringify(subHugeValues)) as typeof subHugeValues;
+      expect(typeof serializedHuge.primaryWindow.used).toBe('number');
+      expect(typeof serializedHuge.primaryWindow.limit).toBe('number');
+      expect(typeof serializedHuge.primaryWindow.remaining).toBe('number');
+      expect(typeof serializedHuge.primaryWindow.percentUsed).toBe('number');
+      expect(typeof serializedHuge.apiEquivalentUsd).toBe('number');
+      expect(typeof serializedHuge.valueRatio).toBe('number');
+
+      const listRes = JSON.parse(JSON.stringify(store.listSubscriptions({}, nowMs))) as ReturnType<
+        typeof store.listSubscriptions
+      >;
+      expect(typeof listRes.summary.totalMonthlyCostUsd).toBe('number');
+      expect(typeof listRes.summary.totalApiEquivalentUsd).toBe('number');
+    } finally {
+      store.close();
+    }
+  });
 });

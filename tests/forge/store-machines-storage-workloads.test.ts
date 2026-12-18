@@ -843,4 +843,75 @@ describe('ForgeStore machines, storage, workloads & SQLite coexistence', () => {
       store.close();
     }
   });
+
+  test('deleteMachine reclaims expired leases to dead_letter before requeuing on both offline and force delete (C1-3)', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const t0 = Date.parse('2026-12-18T12:00:00.000Z');
+      const hbBase = (machineId: string) => ({
+        machineId,
+        hostname: `${machineId}.local`,
+        os: 'linux',
+        arch: 'x64',
+        cpuCores: 4,
+        cpuPercent: 15,
+        memoryUsedBytes: 1000,
+        memoryTotalBytes: 8000,
+        loadAvg: [0.1, 0.1, 0.1] as const,
+        uptimeSeconds: 100,
+      });
+
+      // 1. Offline delete (force: false) after lease expiry with attempts === maxRetries (1/1)
+      store.recordHeartbeat(hbBase('box-exp-del'), t0);
+      store.recordHeartbeat(hbBase('box-second'), t0 + 300_000);
+
+      const jobOffline = store.enqueueJob(
+        { title: 'Exhausted Expired Offline Job', type: 'echo', maxRetries: 1 },
+        'admin',
+        t0,
+      );
+      const claimedOffline = store.claimJob({ machineId: 'box-exp-del', workerId: 'w-1', leaseSeconds: 10 }, t0);
+      expect(claimedOffline?.id).toBe(jobOffline.id);
+      expect(claimedOffline?.attempts).toBe(1);
+
+      const afterOfflineMs = t0 + 300_000;
+      store.deleteMachine('box-exp-del', { force: false, nowMs: afterOfflineMs });
+
+      const offlineDetail = store.getJobDetail(jobOffline.id, afterOfflineMs);
+      expect(offlineDetail.job.status).toBe('dead_letter');
+      expect(offlineDetail.job.attempts).toBe(1);
+      expect(offlineDetail.job.maxRetries).toBe(1);
+      expect(offlineDetail.events.some((e) => e.eventType === 'dead_lettered')).toBe(true);
+      expect(offlineDetail.events.some((e) => e.eventType === 'requeued')).toBe(false);
+      expect(store.claimJob({ machineId: 'box-second', workerId: 'w-2' }, afterOfflineMs)).toBeNull();
+
+      // 2. Force delete (force: true) while machine is still online but lease has already expired (1/1)
+      const t1 = afterOfflineMs + 10_000;
+      store.recordHeartbeat(hbBase('box-exp-force'), t1);
+      store.recordHeartbeat(hbBase('box-second'), t1 + 15_000);
+
+      const jobForce = store.enqueueJob(
+        { title: 'Exhausted Expired Force Job', type: 'echo', maxRetries: 1 },
+        'admin',
+        t1,
+      );
+      const claimedForce = store.claimJob({ machineId: 'box-exp-force', workerId: 'w-f1', leaseSeconds: 10 }, t1);
+      expect(claimedForce?.id).toBe(jobForce.id);
+      expect(claimedForce?.attempts).toBe(1);
+
+      const afterForceMs = t1 + 15_000;
+      store.deleteMachine('box-exp-force', { force: true, nowMs: afterForceMs });
+
+      const forceDetail = store.getJobDetail(jobForce.id, afterForceMs);
+      expect(forceDetail.job.status).toBe('dead_letter');
+      expect(forceDetail.job.attempts).toBe(1);
+      expect(forceDetail.job.maxRetries).toBe(1);
+      expect(forceDetail.events.some((e) => e.eventType === 'dead_lettered')).toBe(true);
+      expect(forceDetail.events.some((e) => e.eventType === 'requeued')).toBe(false);
+      expect(store.claimJob({ machineId: 'box-second', workerId: 'w-2' }, afterForceMs)).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
 });

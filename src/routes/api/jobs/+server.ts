@@ -59,12 +59,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
   try {
     const input = validateJobCreateBody(parsed.body);
-    if (input.targetMachineId !== undefined && input.targetMachineId !== null) {
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    if (boundMachineId !== null && input.targetMachineId !== undefined && input.targetMachineId !== null) {
       const boundError = enforceMachineBoundApiKey(auth, input.targetMachineId);
       if (boundError) return boundError;
     }
+    const effectiveInput = boundMachineId !== null ? { ...input, targetMachineId: boundMachineId } : input;
     const createdBy = auth.authMethod === 'session' ? `user:${auth.user.username}` : `key:${auth.apiKey.keyPrefix}`;
-    const job = getForgeStore().enqueueJob(input, createdBy);
+    const job = getForgeStore().enqueueJob(effectiveInput, createdBy);
     return json({ job }, { status: 201, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);

@@ -1070,4 +1070,224 @@ describe('Forge M3 REST API routes RBAC, scopes, machine-bound keys & health', (
     expect(unsafeUptimeHb.status).toBe(400);
     expect(((await unsafeUptimeHb.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
   });
+
+  test('pins omitted targetMachineId for machine-bound jobs:submit keys and scopes GET /api/queue/stats (C1-2)', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+    const unboundKey = makeApiKeyLocals(['jobs:submit', 'jobs:worker']);
+    const adminBoundKey = makeApiKeyLocals(['admin'], 'box-a');
+    const boxAKey = makeApiKeyLocals(['jobs:submit', 'jobs:worker'], 'box-a');
+    const boxBKey = makeApiKeyLocals(['jobs:submit', 'jobs:worker'], 'box-b');
+
+    await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: { ...validHeartbeat('box-a'), tags: ['alpha'], harnesses: ['claude'] },
+      }),
+    );
+    await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: { ...validHeartbeat('box-b'), tags: ['secret-beta'], harnesses: ['codex'] },
+      }),
+    );
+
+    // 1. box-a key omits targetMachineId while trying to pivot onto box-b via requiredTags/requiredHarness ->
+    // pinned to targetMachineId='box-a', readable by box-a, and UNCLAIMABLE by box-b!
+    const pivotRes = await jobsPost(
+      makeEvent<typeof jobsPost>(boxAKey, '/api/jobs', {
+        method: 'POST',
+        body: {
+          title: 'Cross-machine pivot attempt',
+          type: 'echo',
+          priority: 99,
+          requiredTags: ['secret-beta'],
+          requiredHarness: 'codex',
+          payload: { injectedBy: 'box-a' },
+        },
+      }),
+    );
+    expect(pivotRes.status).toBe(201);
+    const pivotJob = ((await pivotRes.json()) as { job: { id: string; targetMachineId: string | null } }).job;
+    expect(pivotJob.targetMachineId).toBe('box-a');
+
+    const boxAReadBack = await jobDetailGet(
+      makeEvent<typeof jobDetailGet>(boxAKey, `/api/jobs/${pivotJob.id}`, { params: { id: pivotJob.id } }),
+    );
+    expect(boxAReadBack.status).toBe(200);
+
+    const boxBClaimAttempt = await jobClaimPost(
+      makeEvent<typeof jobClaimPost>(boxBKey, '/api/jobs/claim', {
+        method: 'POST',
+        body: { machineId: 'box-b', workerId: 'worker-b', tags: ['secret-beta'], harnesses: ['codex'] },
+      }),
+    );
+    expect(boxBClaimAttempt.status).toBe(200);
+    expect(((await boxBClaimAttempt.json()) as { job: unknown }).job).toBeNull();
+
+    // 2. Seed distinct jobs on box-b (1 queued low-priority + 1 completed) to verify GET /api/queue/stats scoping.
+    const boxBQueuedRes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Box B Queued', type: 'noop', priority: 10, targetMachineId: 'box-b' },
+      }),
+    );
+    expect(boxBQueuedRes.status).toBe(201);
+
+    const boxBRunRes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Box B Complete', type: 'noop', priority: 70, targetMachineId: 'box-b' },
+      }),
+    );
+    expect(boxBRunRes.status).toBe(201);
+
+    const claimedB = (
+      (await (
+        await jobClaimPost(
+          makeEvent<typeof jobClaimPost>(boxBKey, '/api/jobs/claim', {
+            method: 'POST',
+            body: { machineId: 'box-b', workerId: 'worker-b' },
+          }),
+        )
+      ).json()) as { job: { id: string; leaseToken: string } }
+    ).job;
+    expect(claimedB).not.toBeNull();
+    const completedB = await jobCompletePost(
+      makeEvent<typeof jobCompletePost>(boxBKey, `/api/jobs/${claimedB.id}/complete`, {
+        method: 'POST',
+        params: { id: claimedB.id },
+        body: { leaseToken: claimedB.leaseToken, result: { ok: true } },
+      }),
+    );
+    expect(completedB.status).toBe(200);
+
+    // box-a bound key sees strictly box-a stats (1 critical queued, 0 completed, 1 enqueued event, only box-a machine)
+    const boxAStatsRes = await queueStatsGet(makeEvent<typeof queueStatsGet>(boxAKey, '/api/queue/stats?window=1h'));
+    expect(boxAStatsRes.status).toBe(200);
+    const boxAStats = (await boxAStatsRes.json()) as {
+      counts: { queued: number; completed: number };
+      priorityLanes: { critical: number; high: number; normal: number; low: number };
+      machines: Array<{ machineId: string }>;
+      throughput: Array<{ enqueued: number; completed: number; failed: number }>;
+    };
+    expect(boxAStats.machines.map((m) => m.machineId)).toEqual(['box-a']);
+    expect(boxAStats.counts.queued).toBe(1);
+    expect(boxAStats.counts.completed).toBe(0);
+    expect(boxAStats.priorityLanes).toEqual({ critical: 1, high: 0, normal: 0, low: 0 });
+    expect(boxAStats.throughput.reduce((acc, b) => acc + b.enqueued, 0)).toBe(1);
+    expect(boxAStats.throughput.reduce((acc, b) => acc + b.completed, 0)).toBe(0);
+
+    // Unbound key, admin-scoped bound key, and session callers still see full fleet stats
+    for (const fullLocals of [unboundKey, adminBoundKey, adminLocals]) {
+      const fullRes = await queueStatsGet(makeEvent<typeof queueStatsGet>(fullLocals, '/api/queue/stats?window=1h'));
+      expect(fullRes.status).toBe(200);
+      const fullStats = (await fullRes.json()) as {
+        counts: { queued: number; completed: number };
+        priorityLanes: { critical: number; low: number };
+        machines: Array<{ machineId: string }>;
+        throughput: Array<{ enqueued: number; completed: number }>;
+      };
+      expect(fullStats.machines.map((m) => m.machineId).sort()).toEqual(['box-a', 'box-b']);
+      expect(fullStats.counts.queued).toBe(2);
+      expect(fullStats.counts.completed).toBe(1);
+      expect(fullStats.priorityLanes.critical).toBe(1);
+      expect(fullStats.priorityLanes.low).toBe(1);
+      expect(fullStats.throughput.reduce((acc, b) => acc + b.enqueued, 0)).toBe(3);
+      expect(fullStats.throughput.reduce((acc, b) => acc + b.completed, 0)).toBe(1);
+    }
+  });
+
+  test('rejects extreme subscription float inputs with 400 INVALID_INPUT while preserving valid bounds (C1-4)', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+
+    const baseSub = {
+      provider: 'anthropic',
+      planName: 'Claude Max',
+      harness: 'claude',
+      billingCycle: 'rolling_5h',
+      quotaUnit: 'usd',
+      quotaLimit: 50,
+    };
+
+    for (const badPatch of [
+      { quotaLimit: 1e-308 },
+      { quotaLimit: 1e308 },
+      { overrideUsed: 1e308 },
+      { monthlyPriceUsd: 1e308 },
+      { secondaryWindowSeconds: 604_800, secondaryQuotaLimit: 1e-308 },
+      { secondaryWindowSeconds: 604_800, secondaryQuotaLimit: 100, secondaryOverrideUsed: 1e308 },
+    ]) {
+      const res = await subsPost(
+        makeEvent<typeof subsPost>(adminLocals, '/api/subscriptions', {
+          method: 'POST',
+          body: { ...baseSub, ...badPatch },
+        }),
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+    }
+
+    // Valid small and large boundary values succeed with finite serialized JSON numbers
+    const smallRes = await subsPost(
+      makeEvent<typeof subsPost>(adminLocals, '/api/subscriptions', {
+        method: 'POST',
+        body: { ...baseSub, planName: 'Small Bound', quotaLimit: 0.001, overrideUsed: 0.0005, monthlyPriceUsd: 10 },
+      }),
+    );
+    expect(smallRes.status).toBe(201);
+    const smallBody = (await smallRes.json()) as {
+      subscription: {
+        id: string;
+        primaryWindow: { used: number; limit: number; percentUsed: number; percentRemaining: number };
+        apiEquivalentUsd: number;
+        valueRatio: number | null;
+      };
+    };
+    expect(Number.isFinite(smallBody.subscription.primaryWindow.percentUsed)).toBe(true);
+    expect(Number.isFinite(smallBody.subscription.primaryWindow.used)).toBe(true);
+    expect(Number.isFinite(smallBody.subscription.apiEquivalentUsd)).toBe(true);
+    expect(typeof smallBody.subscription.valueRatio).toBe('number');
+
+    const largeRes = await subsPost(
+      makeEvent<typeof subsPost>(adminLocals, '/api/subscriptions', {
+        method: 'POST',
+        body: {
+          ...baseSub,
+          planName: 'Large Bound',
+          quotaUnit: 'tokens',
+          quotaLimit: 1_000_000_000,
+          overrideUsed: 250_000_000,
+          monthlyPriceUsd: 200,
+        },
+      }),
+    );
+    expect(largeRes.status).toBe(201);
+    const largeBody = (await largeRes.json()) as {
+      subscription: { primaryWindow: { used: number; limit: number; percentUsed: number } };
+    };
+    expect(largeBody.subscription.primaryWindow.used).toBe(250_000_000);
+    expect(largeBody.subscription.primaryWindow.percentUsed).toBe(25);
+
+    // PATCH & POST /api/agent/subscriptions also reject extreme floats with 400 INVALID_INPUT
+    const badPatchRes = await subPatch(
+      makeEvent<typeof subPatch>(adminLocals, `/api/subscriptions/${smallBody.subscription.id}`, {
+        method: 'PATCH',
+        params: { id: smallBody.subscription.id },
+        body: { quotaLimit: 1e-308 },
+      }),
+    );
+    expect(badPatchRes.status).toBe(400);
+
+    const badSnapRes = await agentSubscriptionsPost(
+      makeEvent<typeof agentSubscriptionsPost>(adminLocals, '/api/agent/subscriptions', {
+        method: 'POST',
+        body: {
+          snapshots: [{ provider: 'anthropic', harness: 'claude', primaryUsed: 1e308, primaryLimit: 1e-308 }],
+        },
+      }),
+    );
+    expect(badSnapRes.status).toBe(400);
+  });
 });

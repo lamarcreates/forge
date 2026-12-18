@@ -12,13 +12,9 @@ export const GET: RequestHandler = ({ locals, url }) => {
 
   try {
     const window = validateQueueStatsWindow(url.searchParams.get('window'));
-    const stats = getForgeStore().getQueueStats(window);
     const boundMachineId = getBoundApiKeyMachineId(auth);
-    const scopedStats =
-      boundMachineId !== null
-        ? { ...stats, machines: stats.machines.filter((m) => m.machineId === boundMachineId) }
-        : stats;
-    return json(scopedStats, { status: 200, headers: noStoreHeaders });
+    const stats = getForgeStore().getQueueStats(window, Date.now(), boundMachineId);
+    return json(stats, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);
   }
