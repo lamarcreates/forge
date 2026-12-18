@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate, goto } from '$app/navigation';
-  import { forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
   import {
     formatLiveDuration,
     formatPercent,
@@ -57,7 +57,6 @@
     machineFilter !== '' || statusFilter !== 'all' || harnessFilter !== '' || searchQuery.trim() !== '',
   );
 
-  let activeController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   const currentFilters = () => ({
@@ -70,13 +69,21 @@
     limit: pageLimit,
   });
 
+  const requestGuard = createRequestGuard();
+
+  const clearPendingSearch = () => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+  };
+
   const fetchWorkloads = async () => {
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
+    const controller = requestGuard.begin();
     refreshing = true;
     try {
       const next = await forgeApi.listWorkloads(currentFilters(), { signal: controller.signal });
+      if (!requestGuard.isCurrent(controller)) return;
       workloadsData = next;
       loadError = '';
       sessionExpired = false;
@@ -85,7 +92,7 @@
         if (refreshed) selectedWorkload = refreshed;
       }
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
       if (isForgeApiError(err) && err.status === 401) {
         sessionExpired = true;
         autoRefresh = false;
@@ -93,13 +100,14 @@
         loadError = isForgeApiError(err) ? err.message : 'Unable to refresh activity stream.';
       }
     } finally {
-      if (activeController === controller) {
+      if (requestGuard.release(controller)) {
         refreshing = false;
       }
     }
   };
 
   const applyFilterChange = (resetPage = true) => {
+    clearPendingSearch();
     if (resetPage) pageNum = 1;
     const qs = serializeActivityFilters(currentFilters());
     void goto(`/activity${qs}`, { shallow: true, replace: true, reset: false });
@@ -107,13 +115,15 @@
   };
 
   const handleSearchInput = () => {
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    clearPendingSearch();
     searchTimer = setTimeout(() => {
+      searchTimer = undefined;
       applyFilterChange(true);
     }, 220);
   };
 
   const resetFilters = () => {
+    clearPendingSearch();
     machineFilter = '';
     statusFilter = 'all';
     harnessFilter = '';
@@ -125,6 +135,7 @@
 
   afterNavigate(({ to, type }) => {
     if (!to || to.route.id !== '/activity' || type !== 'popstate') return;
+    clearPendingSearch();
     const parsed = parseActivityFilters(to.url.searchParams);
     machineFilter = parsed.machine;
     statusFilter = parsed.status;
@@ -137,8 +148,8 @@
   });
 
   $effect(() => () => {
-    activeController?.abort();
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    requestGuard.abort();
+    clearPendingSearch();
   });
 
   $effect(() => {

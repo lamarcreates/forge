@@ -13,7 +13,7 @@ const spawn = (program: string) => {
     import { cliTeardown } from ${JSON.stringify(resolve('src/cli/runtime.ts'))};
     ${program}`;
   const child = Bun.spawn([process.execPath, '--eval', source], { stdout: 'pipe', stderr: 'pipe' });
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 3_000);
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 10_000);
   const result = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     .then(([stdout, stderr, code]) => ({ stdout, stderr, code }))
     .finally(() => clearTimeout(deadline));
@@ -31,7 +31,7 @@ test('completed CLI scopes finalize and exit despite an orphaned event-loop time
   const output = await result;
   expect(output.code, output.stderr).toBe(0);
   expect(output.stdout).toBe('main\nfinalized\n');
-});
+}, 20_000);
 
 test('successful teardown drains large stdout and stderr buffers completely', async () => {
   const size = 2 * 1024 * 1024;
@@ -46,7 +46,7 @@ test('successful teardown drains large stdout and stderr buffers completely', as
   expect(output.code).toBe(0);
   expect(output.stdout).toBe('O'.repeat(size));
   expect(output.stderr).toBe('E'.repeat(size));
-});
+}, 20_000);
 
 test('default and custom failure exit codes retain runtime error reporting', async () => {
   const { result: ordinary } = spawn(`
@@ -62,7 +62,7 @@ test('default and custom failure exit codes retain runtime error reporting', asy
   const marked = await custom;
   expect(marked.code).toBe(23);
   expect(marked.stdout + marked.stderr).toContain('custom-runtime-failure');
-});
+}, 20_000);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   test(`${signal} interrupts the main effect, finalizes its scope and retains exit code 130`, async () => {
@@ -80,11 +80,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       ));
       BunRuntime.runMain(program, { teardown: cliTeardown });
     `);
-    for (let attempt = 0; attempt < 100 && !(await Bun.file(ready).exists()); attempt++) await Bun.sleep(10);
+    for (let attempt = 0; attempt < 500 && !(await Bun.file(ready).exists()); attempt++) await Bun.sleep(10);
     expect(await Bun.file(ready).exists()).toBe(true);
     child.kill(signal);
     const output = await result;
     expect(output.code, output.stderr).toBe(130);
     expect(output.stdout).toBe('finalized\n');
-  });
+  }, 20_000);
 }

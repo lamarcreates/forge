@@ -119,6 +119,24 @@ const statusSeverity = (status: SubscriptionHealthStatus): number => {
   }
 };
 
+const addUtcMonthsClamped = (baseMs: number, deltaMonths: number): number => {
+  const d = new Date(baseMs);
+  const totalMonths = d.getUTCFullYear() * 12 + d.getUTCMonth() + deltaMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d.getUTCDate(), maxDay);
+  return Date.UTC(
+    targetYear,
+    targetMonth,
+    clampedDay,
+    d.getUTCHours(),
+    d.getUTCMinutes(),
+    d.getUTCSeconds(),
+    d.getUTCMilliseconds(),
+  );
+};
+
 const resolveWindowBounds = (
   cycle: SubscriptionBillingCycle | 'secondary',
   windowSeconds: number,
@@ -128,29 +146,41 @@ const resolveWindowBounds = (
   const windowMs = windowSeconds * 1000;
 
   if (explicitResetAt !== null) {
-    let resetMs = Date.parse(explicitResetAt);
-    if (Number.isFinite(resetMs)) {
+    const anchorMs = Date.parse(explicitResetAt);
+    if (Number.isFinite(anchorMs)) {
+      if (cycle === 'monthly') {
+        let step = 0;
+        let resetMs = anchorMs;
+        if (resetMs <= nowMs) {
+          const anchorDate = new Date(anchorMs);
+          const nowDate = new Date(nowMs);
+          const approxMonths =
+            (nowDate.getUTCFullYear() - anchorDate.getUTCFullYear()) * 12 +
+            (nowDate.getUTCMonth() - anchorDate.getUTCMonth());
+          step = Math.max(0, approxMonths - 1);
+          resetMs = addUtcMonthsClamped(anchorMs, step);
+          while (resetMs <= nowMs) {
+            step += 1;
+            resetMs = addUtcMonthsClamped(anchorMs, step);
+          }
+        }
+        const calendarStartMs = addUtcMonthsClamped(anchorMs, step - 1);
+        const windowStartMs = calendarStartMs <= nowMs ? calendarStartMs : nowMs - windowMs;
+        return {
+          windowStartMs,
+          resetMs,
+          isRollingUnanchored: false,
+        };
+      }
+
+      let resetMs = anchorMs;
       if (resetMs <= nowMs) {
         const periods = Math.floor((nowMs - resetMs) / windowMs) + 1;
         resetMs += periods * windowMs;
       }
       let windowStartMs = resetMs - windowMs;
       if (windowStartMs > nowMs) {
-        if (cycle === 'monthly') {
-          const r = new Date(resetMs);
-          const calendarStartMs = Date.UTC(
-            r.getUTCFullYear(),
-            r.getUTCMonth() - 1,
-            r.getUTCDate(),
-            r.getUTCHours(),
-            r.getUTCMinutes(),
-            r.getUTCSeconds(),
-            r.getUTCMilliseconds(),
-          );
-          windowStartMs = calendarStartMs <= nowMs ? calendarStartMs : nowMs - windowMs;
-        } else {
-          windowStartMs = nowMs - windowMs;
-        }
+        windowStartMs = nowMs - windowMs;
       }
       return {
         windowStartMs,

@@ -202,6 +202,7 @@ const uniqueEvents = (
 };
 
 const dashboardProofHeader = 'x-forge-pricing-access';
+const browserAdminAllowedHeader = 'x-forge-browser-admin-allowed';
 const pricingPolicyProofHeader = 'x-forge-pricing-policy-access';
 const normalizedQuery = (query: UsageQuery): UsageQuery => ({
   range: query.range ?? '30d',
@@ -260,6 +261,8 @@ export const rpcHandlersLayer = (browserProof: string, options: HubOptions) =>
           Effect.forkScoped,
         );
       }
+      const canTrustBrowserAdmin = (headers: EffectHeaders) =>
+        Boolean(options.trustBrowser && headers[browserAdminAllowedHeader] === browserProof);
       const authorize = (secret: string, headers: EffectHeaders, action?: string) =>
         options.trustBrowser && headers[dashboardProofHeader] === browserProof
           ? Effect.void
@@ -659,7 +662,7 @@ export const rpcHandlersLayer = (browserProof: string, options: HubOptions) =>
         ),
       );
       const getPricing = Effect.fn('rpc.GetPricing')(
-        function* (query: UsageQuery) {
+        function* (query: UsageQuery, headers: EffectHeaders) {
           const input = yield* readQuery(query);
           let cached = pricingResults.get(input.resultKey);
           if (!cached || !isDashboardCurrent(cached.validity, input.timeframe, input.now)) {
@@ -721,7 +724,11 @@ export const rpcHandlersLayer = (browserProof: string, options: HubOptions) =>
             }
           }
           retainResult(pricingResults, input.resultKey, cached);
-          return { info: input.state.info, unresolved: cached.unresolved, secretRequired: !options.trustBrowser };
+          return {
+            info: input.state.info,
+            unresolved: cached.unresolved,
+            secretRequired: !canTrustBrowserAdmin(headers),
+          };
         },
         Effect.mapError((error) =>
           error instanceof UsageFailure ? error : new UsageFailure({ message: error.message }),
@@ -1019,12 +1026,12 @@ export const rpcHandlersLayer = (browserProof: string, options: HubOptions) =>
             },
           };
         }),
-        GetPricing: getPricing,
-        GetPricingCatalog: Effect.fn('rpc.GetPricingCatalog')(function* () {
-          return { info: (yield* pricing.load).info, secretRequired: !options.trustBrowser };
+        GetPricing: (query, { headers }) => getPricing(query, headers),
+        GetPricingCatalog: Effect.fn('rpc.GetPricingCatalog')(function* (_payload, { headers }) {
+          return { info: (yield* pricing.load).info, secretRequired: !canTrustBrowserAdmin(headers) };
         }),
-        GetUnresolvedPricing: Effect.fn('rpc.GetUnresolvedPricing')(function* (query) {
-          const { info, unresolved } = yield* getPricing(query);
+        GetUnresolvedPricing: Effect.fn('rpc.GetUnresolvedPricing')(function* (query, { headers }) {
+          const { info, unresolved } = yield* getPricing(query, headers);
           return { revision: info.revision, unresolved };
         }),
         GetPricingPolicy: Effect.fn('rpc.GetPricingPolicy')(function* (
@@ -1056,8 +1063,8 @@ export const rpcHandlersLayer = (browserProof: string, options: HubOptions) =>
         GetDevices: Effect.fn('rpc.GetDevices')(function* () {
           return yield* listDevices();
         }),
-        GetAdminAccess: () =>
-          Effect.succeed({ secretRequired: !options.trustBrowser, localDeviceId: local.device?.id ?? null }),
+        GetAdminAccess: (_payload, { headers }) =>
+          Effect.succeed({ secretRequired: !canTrustBrowserAdmin(headers), localDeviceId: local.device?.id ?? null }),
         RenameDevice: Effect.fn('rpc.RenameDevice')(function* ({ deviceId, name, adminSecret }, { headers }) {
           yield* changeDevice(deviceId, adminSecret, headers);
           return yield* store.renameDevice(deviceId, name);
@@ -1112,20 +1119,22 @@ export const makeHubWebHandler = <E>(
   const web = HttpRouter.toWebHandler(Layer.mergeAll(rpc, collectorRpc, health, routes), { disableLogger: true });
   return {
     ...web,
-    handler: (request: Request, collectorOnly = false) => {
-      // Trust only a genuine same-origin browser POST; never return the pairing
-      // secret or let an RPC payload supply its own browser authorization proof.
+    handler: (request: Request, collectorOnly = false, allowBrowserAdmin = true) => {
+      // Trust only a genuine same-origin browser POST from an authorized admin/operator
+      // session; never return the pairing secret or let an RPC payload supply its own proof.
       const headers = new Headers(request.headers);
       headers.delete(dashboardProofHeader);
+      headers.delete(browserAdminAllowedHeader);
       headers.delete(pricingPolicyProofHeader);
       const url = new URL(request.url);
       if (collectorOnly && request.method === 'POST') url.pathname = '/collector';
       if (url.pathname === '/rpc') headers.set(pricingPolicyProofHeader, browserProof);
+      if (allowBrowserAdmin && url.pathname === '/rpc') headers.set(browserAdminAllowedHeader, browserProof);
       const origin = headers.get('origin');
       if (origin && origin !== (options.expectedOrigin ?? new URL(request.url).origin)) {
         return Promise.resolve(new Response('Cross-origin requests are not allowed.', { status: 403 }));
       }
-      if (origin && url.pathname === '/rpc') headers.set(dashboardProofHeader, browserProof);
+      if (allowBrowserAdmin && origin && url.pathname === '/rpc') headers.set(dashboardProofHeader, browserProof);
       return web.handler(
         new Request(url, { method: request.method, headers, body: request.body, signal: request.signal }),
       );

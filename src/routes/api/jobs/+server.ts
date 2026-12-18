@@ -3,6 +3,8 @@ import { noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-g
 import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
 import {
+  enforceMachineBoundApiKey,
+  getBoundApiKeyMachineId,
   handleForgeStoreError,
   parsePagination,
   validateJobCreateBody,
@@ -17,9 +19,15 @@ export const GET: RequestHandler = ({ locals, url }) => {
   if (!auth.ok) return auth.response;
 
   try {
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    const requestedMachine = url.searchParams.get('machine')?.trim() || undefined;
+    if (boundMachineId !== null && requestedMachine !== undefined && requestedMachine !== boundMachineId) {
+      const boundError = enforceMachineBoundApiKey(auth, requestedMachine);
+      if (boundError) return boundError;
+    }
     const status = validateJobStatusFilter(url.searchParams.get('status'));
     const priority = url.searchParams.get('priority') ?? undefined;
-    const machine = url.searchParams.get('machine') ?? undefined;
+    const machine = boundMachineId ?? requestedMachine;
     const type = url.searchParams.get('type') ?? undefined;
     const q = url.searchParams.get('q') ?? undefined;
     const { page, limit } = parsePagination(url);
@@ -51,6 +59,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
   try {
     const input = validateJobCreateBody(parsed.body);
+    if (input.targetMachineId !== undefined && input.targetMachineId !== null) {
+      const boundError = enforceMachineBoundApiKey(auth, input.targetMachineId);
+      if (boundError) return boundError;
+    }
     const createdBy = auth.authMethod === 'session' ? `user:${auth.user.username}` : `key:${auth.apiKey.keyPrefix}`;
     const job = getForgeStore().enqueueJob(input, createdBy);
     return json({ job }, { status: 201, headers: noStoreHeaders });

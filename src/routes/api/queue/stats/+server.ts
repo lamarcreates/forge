@@ -1,7 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-guard';
 import { getForgeStore } from '#lib/server/forge/runtime';
-import { handleForgeStoreError, validateQueueStatsWindow } from '#lib/server/forge/validation';
+import { getBoundApiKeyMachineId, handleForgeStoreError, validateQueueStatsWindow } from '#lib/server/forge/validation';
 
 export const GET: RequestHandler = ({ locals, url }) => {
   const auth = requireSessionOrApiKey(locals, {
@@ -13,7 +13,12 @@ export const GET: RequestHandler = ({ locals, url }) => {
   try {
     const window = validateQueueStatsWindow(url.searchParams.get('window'));
     const stats = getForgeStore().getQueueStats(window);
-    return json(stats, { status: 200, headers: noStoreHeaders });
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    const scopedStats =
+      boundMachineId !== null
+        ? { ...stats, machines: stats.machines.filter((m) => m.machineId === boundMachineId) }
+        : stats;
+    return json(scopedStats, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);
   }

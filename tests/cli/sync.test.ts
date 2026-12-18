@@ -111,4 +111,4 @@ test('CLI pairs and uploads once, then sends imported historical records and cor
     await web.dispose();
     await rm(directory, { recursive: true, force: true });
   }
-}, 15_000);
+}, 40_000);

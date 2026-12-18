@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate, goto } from '$app/navigation';
-  import { forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
   import {
     formatBytes,
     formatPercent,
@@ -67,13 +67,18 @@
     statusFilter !== 'all' || tagFilter !== '' || osFilter !== '' || searchQuery.trim() !== '',
   );
 
-  let activeController: AbortController | null = null;
+  const requestGuard = createRequestGuard();
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const clearPendingSearch = () => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+  };
+
   const fetchFleet = async (opts?: { readonly includeMeta?: boolean }) => {
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
+    const controller = requestGuard.begin();
     refreshing = true;
     try {
       const filters = { status: statusFilter, tag: tagFilter, os: osFilter, q: searchQuery };
@@ -84,6 +89,7 @@
         includeMeta ? forgeApi.listStorage({ health: 'all' }, { signal: controller.signal }).catch(() => null) : null,
         includeMeta ? forgeApi.listSubscriptions(undefined, { signal: controller.signal }).catch(() => null) : null,
       ]);
+      if (!requestGuard.isCurrent(controller)) return;
       machinesData = machinesRes;
       if (!isFiltered) {
         const nextTags = new Set<string>();
@@ -110,7 +116,7 @@
       sessionExpired = false;
       lastUpdatedMs = Date.now();
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
       if (isForgeApiError(err) && err.status === 401) {
         sessionExpired = true;
         autoRefresh = false;
@@ -118,13 +124,14 @@
         loadError = isForgeApiError(err) ? err.message : 'Unable to refresh fleet telemetry.';
       }
     } finally {
-      if (activeController === controller) {
+      if (requestGuard.release(controller)) {
         refreshing = false;
       }
     }
   };
 
   const syncUrlAndFetch = (immediate = true) => {
+    clearPendingSearch();
     const qs = serializeMachineFilters({
       status: statusFilter,
       tag: tagFilter,
@@ -139,13 +146,15 @@
   };
 
   const handleSearchInput = () => {
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    clearPendingSearch();
     searchTimer = setTimeout(() => {
+      searchTimer = undefined;
       syncUrlAndFetch(true);
     }, 220);
   };
 
   const resetFilters = () => {
+    clearPendingSearch();
     statusFilter = 'all';
     tagFilter = '';
     osFilter = '';
@@ -155,6 +164,7 @@
 
   afterNavigate(({ to, type }) => {
     if (!to || to.route.id !== '/' || type !== 'popstate') return;
+    clearPendingSearch();
     const parsed = parseMachineFilters(to.url.searchParams);
     statusFilter = parsed.status;
     tagFilter = parsed.tag;
@@ -164,8 +174,8 @@
   });
 
   $effect(() => () => {
-    activeController?.abort();
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    requestGuard.abort();
+    clearPendingSearch();
   });
 
   $effect(() => {

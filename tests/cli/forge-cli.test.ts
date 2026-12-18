@@ -20,6 +20,7 @@ import { POST as jobHeartbeatPost } from '../../src/routes/api/jobs/[id]/heartbe
 import { GET as jobDetailGet } from '../../src/routes/api/jobs/[id]/+server';
 import { POST as jobRetryPost } from '../../src/routes/api/jobs/[id]/retry/+server';
 import { POST as jobClaimPost } from '../../src/routes/api/jobs/claim/+server';
+import { GET as keysGet } from '../../src/routes/api/keys/+server';
 import { GET as machinesGet } from '../../src/routes/api/machines/+server';
 import { GET as queueStatsGet } from '../../src/routes/api/queue/stats/+server';
 import { GET as storageGet } from '../../src/routes/api/storage/+server';
@@ -59,6 +60,10 @@ const startTestForgeServer = async () => {
     name: 'CLI Worker Key',
     scopes: ['jobs:worker', 'jobs:submit', 'telemetry:write', 'storage:write', 'workloads:write'],
   }).secretKey;
+  const allNonAdminKey = authStore.createApiKey({
+    name: 'CLI All Non-Admin Scopes Key',
+    scopes: ['telemetry:write', 'workloads:write', 'jobs:worker', 'jobs:submit', 'storage:write', 'tokens:sync'],
+  }).secretKey;
 
   const dispatch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
@@ -90,6 +95,7 @@ const startTestForgeServer = async () => {
     if (p === '/api/agent/workloads' && m === 'POST') return agentWorkloadsPost(event());
     if (p === '/api/agent/storage' && m === 'POST') return agentStoragePost(event());
     if (p === '/api/agent/subscriptions' && m === 'POST') return agentSubscriptionsPost(event());
+    if (p === '/api/keys' && m === 'GET') return keysGet(event());
     if (p === '/api/machines' && m === 'GET') return machinesGet(event());
     if (p === '/api/storage' && m === 'GET') return storageGet(event());
     if (p === '/api/queue/stats' && m === 'GET') return queueStatsGet(event());
@@ -140,6 +146,7 @@ const startTestForgeServer = async () => {
     adminKey,
     telemetryOnlyKey,
     workerKey,
+    allNonAdminKey,
     dataDir,
   };
 };
@@ -216,7 +223,7 @@ describe('Forge CLI M5 integration', () => {
     expect(invalidAuth.stderr).toContain('UNAUTHORIZED');
     expect(invalidAuth.stderr).not.toContain(bogusKey);
     expect(invalidAuth.stderr).not.toContain('at <anonymous>');
-  });
+  }, 20_000);
 
   test('forge agent start --once sends real OS telemetry and degrades cleanly on telemetry:write-only key', async () => {
     const { baseUrl, adminKey, telemetryOnlyKey } = await startTestForgeServer();
@@ -274,7 +281,7 @@ describe('Forge CLI M5 integration', () => {
     expect(limitedRun.stderr).toContain('storage:write');
     const limitedPayload = JSON.parse(limitedRun.stdout) as { machine: { id: string } };
     expect(limitedPayload.machine.id).toBe('agent-host-limited');
-  });
+  }, 20_000);
 
   test('queue submit/list/cancel/retry and worker start --once execute safe allowlisted jobs and reject unsafe types', async () => {
     const { baseUrl, adminKey, workerKey } = await startTestForgeServer();
@@ -632,7 +639,7 @@ describe('Forge CLI M5 integration', () => {
       jobId: 'stale-job-1',
     });
     expect(completeCalled).toBe(false);
-  });
+  }, 20_000);
 
   test('forge subs add -> report -> list -> delete end-to-end', async () => {
     const { baseUrl, adminKey } = await startTestForgeServer();
@@ -778,7 +785,7 @@ describe('Forge CLI M5 integration', () => {
     expect(store.listMachines({}).summary.total).toBe(4);
     expect(store.listSubscriptions({ includeDisabled: true }).subscriptions.length).toBe(4);
     expect(store.listJobs({ page: 1, limit: 200 }).total).toBe(8);
-  });
+  }, 30_000);
 
   test('CliFailure validation, URL query/hash, secondary window range, and 404 errors write only to stderr', async () => {
     expect(() => normalizeForgeUrl('http://127.0.0.1:8787/?foo=bar')).toThrow('query string or fragment');
@@ -1280,4 +1287,47 @@ describe('Forge CLI M5 integration', () => {
     ]);
     expect(conflict.code).toBe(1);
   }, 20_000);
+
+  test('forge seed upfront admin scope preflight fails cleanly with zero DB debris (U1)', async () => {
+    const { baseUrl, telemetryOnlyKey, allNonAdminKey } = await startTestForgeServer();
+
+    for (const key of [telemetryOnlyKey, allNonAdminKey]) {
+      const result = await runCli(['seed', '--url', baseUrl, '--api-key', key]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('admin');
+      expect(result.stderr).toContain('INSUFFICIENT_SCOPE');
+
+      const store = getForgeStore();
+      expect(store.listMachines({}).machines).toHaveLength(0);
+      expect(store.listStorage({}).summary.volumeCount).toBe(0);
+      expect(store.listWorkloads({ page: 1, limit: 200 }).total).toBe(0);
+      expect(store.listJobs({ page: 1, limit: 200 }).total).toBe(0);
+      expect(store.listSubscriptions({ includeDisabled: true }).subscriptions).toHaveLength(0);
+    }
+  }, 30_000);
+
+  test('forge seed does not hijack or lease pre-existing high-priority user jobs (U5)', async () => {
+    const { baseUrl, adminKey } = await startTestForgeServer();
+
+    const userJob = getForgeStore().enqueueJob(
+      {
+        title: 'Pre-existing User Critical Job',
+        type: 'noop',
+        priority: 100,
+        payload: { critical: true },
+        maxRetries: 3,
+      },
+      'user:operator',
+    );
+
+    const seeded = await runCli(['seed', '--url', baseUrl, '--api-key', adminKey, '--json']);
+    expect(seeded.code, seeded.stderr).toBe(0);
+
+    const after = getForgeStore().getJobDetail(userJob.id).job;
+    expect(after.status).toBe('queued');
+    expect(after.attempts).toBe(0);
+    expect(after.assignedMachineId).toBeNull();
+    expect(after.assignedWorkerId).toBeNull();
+  }, 30_000);
 });

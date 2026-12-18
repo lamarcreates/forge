@@ -15,6 +15,7 @@ import type {
 } from '../lib/shared/forge';
 import { releaseVersion } from '../lib/shared/version';
 import {
+  ForgeCliApiError,
   forgeConnectionFlags,
   forgeFetch,
   resolveForgeApiKey,
@@ -23,6 +24,7 @@ import {
   truth,
   writeStdout,
 } from './api-client';
+import { CliFailure } from './state';
 
 const GiB = 1024 ** 3;
 const TiB = 1024 ** 4;
@@ -468,6 +470,30 @@ export const seed = Command.make(
 
     const summary = yield* Effect.tryPromise({
       try: async (): Promise<SeedSummary> => {
+        // 0. Read-only admin scope preflight so under-scoped keys fail cleanly with zero partial DB debris.
+        try {
+          await forgeFetch<unknown>({
+            baseUrl,
+            apiKey,
+            path: '/api/keys',
+            method: 'GET',
+          });
+        } catch (error) {
+          if (error instanceof ForgeCliApiError) {
+            if (error.status === 403 && error.code === 'INSUFFICIENT_SCOPE') {
+              throw new CliFailure({
+                message:
+                  'forge seed requires an API key with the "admin" scope (HTTP 403 INSUFFICIENT_SCOPE). Create an admin-scoped key in Settings -> API Keys and retry.',
+              });
+            }
+            if (error.status !== 404) {
+              throw error;
+            }
+          } else {
+            throw error;
+          }
+        }
+
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const machines = buildSeedMachines(nowIso);
@@ -514,13 +540,51 @@ export const seed = Command.make(
         }
 
         // 2. Seed distributed queue jobs idempotently through real HTTP endpoints.
-        const existingJobsRes = await forgeFetch<ForgeJobListResponse>({
-          baseUrl,
-          apiKey,
-          path: '/api/jobs?limit=200',
-          method: 'GET',
-        });
+        const [existingJobsRes, queuedJobsRes] = await Promise.all([
+          forgeFetch<ForgeJobListResponse>({
+            baseUrl,
+            apiKey,
+            path: '/api/jobs?limit=200',
+            method: 'GET',
+          }),
+          forgeFetch<ForgeJobListResponse>({
+            baseUrl,
+            apiKey,
+            path: '/api/jobs?status=queued&limit=200',
+            method: 'GET',
+          }),
+        ]);
         const existingTitles = new Set(existingJobsRes.jobs.map((job) => job.title));
+
+        const machineMetaById = new Map(
+          machines.map((m) => [
+            m.base.machineId,
+            {
+              tags: new Set((m.base.tags ?? []).map((t) => t.toLowerCase())),
+              harnesses: new Set((m.base.harnesses ?? []).map((h) => h.toLowerCase())),
+            },
+          ]),
+        );
+
+        const isJobEligibleForMachine = (job: ForgeJob, machineId: string): boolean => {
+          if (job.status !== 'queued') return false;
+          if (job.scheduledFor !== null) {
+            const scheduledMs = Date.parse(job.scheduledFor);
+            if (Number.isFinite(scheduledMs) && scheduledMs > Date.now()) return false;
+          }
+          if (job.targetMachineId !== null && job.targetMachineId !== machineId) return false;
+          const meta = machineMetaById.get(machineId);
+          if (!meta) return true;
+          if (job.requiredTags.some((t) => !meta.tags.has(t.toLowerCase()))) return false;
+          if (job.requiredHarness !== null && !meta.harnesses.has(job.requiredHarness.toLowerCase())) return false;
+          return true;
+        };
+
+        const hasCompetingQueuedJob = (machineId: string, priority: number): boolean =>
+          queuedJobsRes.jobs.some(
+            (job) =>
+              !job.title.startsWith('[seed]') && job.priority >= priority && isJobEligibleForMachine(job, machineId),
+          );
 
         let jobsCreated = 0;
         let jobsSkipped = 0;
@@ -558,6 +622,13 @@ export const seed = Command.make(
           jobsCreated += 1;
           existingTitles.add(spec.title);
 
+          // Never hijack a pre-existing high-priority non-seed job eligible for this machine.
+          if (hasCompetingQueuedJob(spec.machineId, spec.priority)) {
+            return;
+          }
+
+          // Use a minimal 10s initial lease as defense-in-depth against concurrent enqueue races,
+          // extending to 600s on heartbeat only after verifying the claimed job is our seed job.
           const claimed = await forgeFetch<{ job: ClaimedForgeJob | null }>({
             baseUrl,
             apiKey,
@@ -566,7 +637,7 @@ export const seed = Command.make(
             body: {
               machineId: spec.machineId,
               workerId: `seed-worker-${spec.machineId}`,
-              leaseSeconds: 600,
+              leaseSeconds: 10,
             },
           });
           if (!claimed.job || claimed.job.id !== created.job.id) return;

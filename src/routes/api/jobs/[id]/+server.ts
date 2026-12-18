@@ -1,7 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-guard';
 import { getForgeStore } from '#lib/server/forge/runtime';
-import { handleForgeStoreError } from '#lib/server/forge/validation';
+import { getBoundApiKeyMachineId, handleForgeStoreError } from '#lib/server/forge/validation';
 
 export const GET: RequestHandler = ({ locals, params }) => {
   const auth = requireSessionOrApiKey(locals, {
@@ -15,6 +15,14 @@ export const GET: RequestHandler = ({ locals, params }) => {
 
   try {
     const detail = getForgeStore().getJobDetail(id);
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    if (
+      boundMachineId !== null &&
+      detail.job.assignedMachineId !== boundMachineId &&
+      detail.job.targetMachineId !== boundMachineId
+    ) {
+      return authErrorResponse(403, 'FORBIDDEN', `API key is restricted to machine "${boundMachineId}".`);
+    }
     return json(detail, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);

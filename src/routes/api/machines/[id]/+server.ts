@@ -3,6 +3,7 @@ import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/
 import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
 import {
+  enforceMachineBoundApiKey,
   handleForgeStoreError,
   validateMachineHistoryWindow,
   validateMachinePatchBody,
@@ -17,6 +18,9 @@ export const GET: RequestHandler = ({ locals, params, url }) => {
 
   const id = params.id;
   if (!id) return authErrorResponse(400, 'INVALID_INPUT', 'Machine id is required.');
+
+  const boundError = enforceMachineBoundApiKey(auth, id);
+  if (boundError) return boundError;
 
   try {
     const window = validateMachineHistoryWindow(url.searchParams.get('window'));

@@ -3,6 +3,7 @@ import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/
 import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
 import {
+  enforceMachineBoundApiKey,
   getBoundApiKeyMachineId,
   handleForgeStoreError,
   validateWorkloadPatchBody,
@@ -20,6 +21,8 @@ export const GET: RequestHandler = ({ locals, params }) => {
 
   try {
     const workload = getForgeStore().getWorkload(id);
+    const boundError = enforceMachineBoundApiKey(auth, workload.machineId);
+    if (boundError) return boundError;
     return json({ workload }, { status: 200, headers: noStoreHeaders });
   } catch (error) {
     return handleForgeStoreError(error);

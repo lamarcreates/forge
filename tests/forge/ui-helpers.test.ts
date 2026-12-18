@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createRequestGuard } from '../../src/lib/client/forge-api';
 import {
   buildMachineHistoryModel,
   buildQueueThroughputModel,
@@ -373,5 +374,57 @@ describe('forge-charts D3 geometry builders', () => {
     expect(many.linePath.startsWith('M')).toBe(true);
     expect(many.areaPath.startsWith('M')).toBe(true);
     expect(many.lastPoint).not.toBeNull();
+  });
+});
+
+describe('createRequestGuard stale/aborted fetch race protection (U3)', () => {
+  test('prevents slower aborted request from overwriting newer state or clearing newer loading flag', async () => {
+    const guard = createRequestGuard();
+    let committed = 'initial';
+    let refreshing = false;
+
+    const deferredA = Promise.withResolvers<string>();
+    const deferredB = Promise.withResolvers<string>();
+
+    const run = async (payloadPromise: Promise<string>) => {
+      const controller = guard.begin();
+      refreshing = true;
+      try {
+        // Simulate secondary .catch(() => null) or late body resolution where abort does not throw
+        const result = await payloadPromise;
+        if (!guard.isCurrent(controller)) return;
+        committed = result;
+      } finally {
+        if (guard.release(controller)) {
+          refreshing = false;
+        }
+      }
+    };
+
+    const reqA = run(deferredA.promise);
+    const reqB = run(deferredB.promise);
+
+    // Request B resolves first with filtered result
+    deferredB.resolve('filtered-B');
+    await reqB;
+    expect(committed).toBe('filtered-B');
+    expect(refreshing).toBe(false);
+
+    // Stale Request A resolves later with unfiltered result -> must NOT overwrite committed state
+    deferredA.resolve('stale-unfiltered-A');
+    await reqA;
+    expect(committed).toBe('filtered-B');
+    expect(refreshing).toBe(false);
+  });
+
+  test('abort() on unmount prevents in-flight response from committing state', async () => {
+    const guard = createRequestGuard();
+    const controller = guard.begin();
+    expect(guard.isCurrent(controller)).toBe(true);
+
+    guard.abort();
+    expect(controller.signal.aborted).toBe(true);
+    expect(guard.isCurrent(controller)).toBe(false);
+    expect(guard.release(controller)).toBe(false);
   });
 });

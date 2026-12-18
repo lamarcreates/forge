@@ -276,17 +276,17 @@ export const makeRpcWebHandler = (options: ServerOptions = {}, localLayer = loca
   );
   return {
     ...web,
-    handler: async (request: Request, collectorOnly = false) =>
-      compressRpcResponse(request, await web.handler(request, collectorOnly)),
+    handler: async (request: Request, collectorOnly = false, allowBrowserAdmin = true) =>
+      compressRpcResponse(request, await web.handler(request, collectorOnly, allowBrowserAdmin)),
   };
 };
 
 let server: ReturnType<typeof makeRpcWebHandler> | undefined;
 
-export const handleRpcRequest = (request: Request, collectorOnly = false) => {
+export const handleRpcRequest = (request: Request, collectorOnly = false, allowBrowserAdmin = true) => {
   if (request.signal.aborted) return Promise.resolve(new Response(null, { status: 499 }));
   server ??= makeRpcWebHandler();
-  return server.handler(request, collectorOnly).then((response) => {
+  return server.handler(request, collectorOnly, allowBrowserAdmin).then((response) => {
     response.headers.set('cache-control', 'no-store');
     return response;
   });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
   import {
     buildTokensDeviceHref,
     formatBytes,
@@ -53,23 +53,22 @@
   const machine = $derived(detail.machine);
   const linkedDevice = $derived(detail.linkedDevice);
 
-  let activeController: AbortController | null = null;
+  const requestGuard = createRequestGuard();
 
   const refreshDetail = async (nextWindow?: MachineHistoryWindow) => {
     const targetWindow = nextWindow ?? historyWindow;
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
+    const controller = requestGuard.begin();
     refreshing = true;
     try {
       const updated = await forgeApi.getMachine(machine.id, { window: targetWindow }, { signal: controller.signal });
+      if (!requestGuard.isCurrent(controller)) return;
       detail = updated;
       loadError = '';
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
       loadError = isForgeApiError(err) ? err.message : 'Unable to refresh machine details.';
     } finally {
-      if (activeController === controller) {
+      if (requestGuard.release(controller)) {
         refreshing = false;
       }
     }
@@ -202,7 +201,7 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      activeController?.abort();
+      requestGuard.abort();
     };
   });
 </script>

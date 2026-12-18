@@ -53,6 +53,7 @@
 
   const saveProfile = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (profileSaving) return;
     profileError = '';
     profileSuccess = '';
     if (!displayName.trim()) {
@@ -72,6 +73,8 @@
       }
       profileSuccess = 'Profile updated.';
       await invalidateAll();
+    } catch {
+      profileError = 'Could not update profile.';
     } finally {
       profileSaving = false;
     }
@@ -79,6 +82,7 @@
 
   const changePassword = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (passwordSaving) return;
     passwordError = '';
     passwordSuccess = '';
     if (!currentPassword) {
@@ -114,12 +118,15 @@
           ? `Password updated. Signed out ${revoked} other active ${revoked === 1 ? 'session' : 'sessions'}.`
           : 'Password updated.';
       await invalidateAll();
+    } catch {
+      passwordError = 'Could not update password.';
     } finally {
       passwordSaving = false;
     }
   };
 
   const revokeSession = async (sessionId: string) => {
+    if (sessionBusyId) return;
     sessionError = '';
     sessionBusyId = sessionId;
     try {
@@ -133,6 +140,8 @@
       }
       sessions = sessions.filter((item) => item.id !== sessionId);
       await invalidateAll();
+    } catch {
+      sessionError = 'Could not revoke session.';
     } finally {
       sessionBusyId = null;
     }
@@ -140,6 +149,7 @@
 
   const createUser = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (userBusy) return;
     usersError = '';
     usersSuccess = '';
     if (!newUsername.trim()) {
@@ -185,6 +195,8 @@
       showAddUser = false;
       usersSuccess = `Created user @${payload.user.username}.`;
       await invalidateAll();
+    } catch {
+      usersError = 'Could not create user.';
     } finally {
       userBusy = false;
     }
@@ -195,6 +207,7 @@
     patch: { role?: ForgeUserRole; disabled?: boolean },
     rollback?: () => void,
   ) => {
+    if (userActionId) return;
     usersError = '';
     usersSuccess = '';
     userActionId = userId;
@@ -223,6 +236,7 @@
   };
 
   const deleteUser = async (userId: string) => {
+    if (userActionId) return;
     usersError = '';
     usersSuccess = '';
     userActionId = userId;
@@ -240,6 +254,8 @@
       confirmDeleteId = null;
       usersSuccess = 'User deleted.';
       await invalidateAll();
+    } catch {
+      usersError = 'Could not delete user.';
     } finally {
       userActionId = null;
     }

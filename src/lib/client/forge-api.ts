@@ -47,6 +47,35 @@ export const isAbortError = (error: unknown): boolean =>
   (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') ||
   (error instanceof Error && error.name === 'AbortError');
 
+export interface RequestGuard {
+  readonly begin: () => AbortController;
+  readonly isCurrent: (controller: AbortController) => boolean;
+  readonly release: (controller: AbortController) => boolean;
+  readonly abort: () => void;
+}
+
+export const createRequestGuard = (): RequestGuard => {
+  let active: AbortController | null = null;
+  return {
+    begin: () => {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      return controller;
+    },
+    isCurrent: (controller: AbortController) => active === controller && !controller.signal.aborted,
+    release: (controller: AbortController) => {
+      if (active !== controller) return false;
+      active = null;
+      return true;
+    },
+    abort: () => {
+      active?.abort();
+      active = null;
+    },
+  };
+};
+
 export type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export interface ForgeRequestOptions {

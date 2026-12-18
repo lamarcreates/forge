@@ -1,7 +1,11 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { authErrorResponse, noStoreHeaders, requireSessionOrApiKey } from '#lib/server/forge/auth-guard';
 import { getForgeStore } from '#lib/server/forge/runtime';
-import { handleForgeStoreError } from '#lib/server/forge/validation';
+import {
+  enforceMachineBoundApiKey,
+  getBoundApiKeyMachineId,
+  handleForgeStoreError,
+} from '#lib/server/forge/validation';
 
 export const GET: RequestHandler = ({ locals, url }) => {
   const auth = requireSessionOrApiKey(locals, {
@@ -16,7 +20,13 @@ export const GET: RequestHandler = ({ locals, url }) => {
   }
 
   try {
-    const machine = url.searchParams.get('machine') ?? undefined;
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    const requestedMachine = url.searchParams.get('machine')?.trim() || undefined;
+    if (boundMachineId !== null && requestedMachine !== undefined && requestedMachine !== boundMachineId) {
+      const boundError = enforceMachineBoundApiKey(auth, requestedMachine);
+      if (boundError) return boundError;
+    }
+    const machine = boundMachineId ?? requestedMachine;
     const q = url.searchParams.get('q') ?? undefined;
     const result = getForgeStore().listStorage({
       ...(machine !== undefined ? { machine } : {}),

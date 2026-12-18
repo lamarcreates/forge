@@ -1,5 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { FORGE_DASHBOARD_PASSCODE, TOKEN_TRACKER_DASHBOARD_PASSCODE } from '$app/env/private';
+import { allowDashboardBrowserAdmin } from '../auth';
 import type { ForgeAuthProvider } from '../dashboard-handle';
 import { getAuthStore } from '../forge/auth-store';
 import { handleForgeHealthRequest } from '../forge/runtime';
@@ -20,7 +21,7 @@ export const dashboardAuth: ForgeAuthProvider = {
 // not start the accounting hub (SQLite migrations, collectors, or view warmer).
 export const handleHubRequest = async ({ request, locals }: RequestEvent) => {
   const { handleRpcRequest } = await import('../rpc/server');
-  return handleRpcRequest(request, !locals.dashboardAuthenticated);
+  return handleRpcRequest(request, !locals.dashboardAuthenticated, allowDashboardBrowserAdmin(locals));
 };
 
 export const handleHealthRequest = (event: RequestEvent) => handleForgeHealthRequest(event);
@@ -46,7 +47,7 @@ export const readPricingCatalog = async ({ request, locals }: RequestEvent) => {
     const [Effect, { loadPricing }] = await Promise.all([import('effect/Effect'), import('../usage/pricing-runtime')]);
     signal.throwIfAborted();
     const { info } = await Effect.runPromise(loadPricing(), { signal });
-    return { info, secretRequired: false };
+    return { info, secretRequired: !allowDashboardBrowserAdmin(locals) };
   };
   // Bound the cold import as well as storage, without cancelling a catalog
   // read that may also serve other requests.

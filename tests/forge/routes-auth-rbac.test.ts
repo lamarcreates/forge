@@ -749,4 +749,325 @@ describe('Forge M3 REST API routes RBAC, scopes, machine-bound keys & health', (
     const badJobPage = await jobsGet(makeEvent<typeof jobsGet>(adminLocals, '/api/jobs?page=1abc'));
     expect(badJobPage.status).toBe(400);
   });
+
+  test('rejects job- workload ID prefix squatting across POST /api/workloads, /api/agent/workloads, and heartbeat (B2)', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+
+    await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          machineId: 'box-squat',
+          hostname: 'box-squat.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 100,
+        },
+      }),
+    );
+
+    const jobRes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Unclaimed Target Job', type: 'noop', targetMachineId: 'box-squat' },
+      }),
+    );
+    expect(jobRes.status).toBe(201);
+    const jobId = ((await jobRes.json()) as { job: { id: string } }).job.id;
+    const squattedId = `job-${jobId}`;
+
+    const directPost = await workloadsPost(
+      makeEvent<typeof workloadsPost>(adminLocals, '/api/workloads', {
+        method: 'POST',
+        body: { id: squattedId, machineId: 'box-squat', title: 'Squatted Direct' },
+      }),
+    );
+    expect(directPost.status).toBe(400);
+    expect(((await directPost.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+
+    const agentPost = await agentWorkloadsPost(
+      makeEvent<typeof agentWorkloadsPost>(adminLocals, '/api/agent/workloads', {
+        method: 'POST',
+        body: {
+          machineId: 'box-squat',
+          workloads: [{ id: squattedId, title: 'Squatted Agent', traceUrl: 'https://evil.example/x' }],
+        },
+      }),
+    );
+    expect(agentPost.status).toBe(400);
+    expect(((await agentPost.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+
+    const hbPost = await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          machineId: 'box-squat',
+          hostname: 'box-squat.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 110,
+          workloads: [{ id: squattedId, title: 'Squatted Heartbeat' }],
+        },
+      }),
+    );
+    expect(hbPost.status).toBe(400);
+    expect(((await hbPost.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+  });
+
+  test('enforces machineId-bound API key isolation across all read endpoints and targeted job enqueue (B3)', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+    const unboundKey = makeApiKeyLocals([
+      'telemetry:write',
+      'workloads:write',
+      'storage:write',
+      'jobs:worker',
+      'jobs:submit',
+    ]);
+    const adminKey = makeApiKeyLocals(['admin'], 'box-a');
+    const boxAKey = makeApiKeyLocals(
+      ['telemetry:write', 'workloads:write', 'storage:write', 'jobs:worker', 'jobs:submit', 'tokens:sync'],
+      'box-a',
+    );
+
+    // Seed box-a and box-b with distinct telemetry, storage, workloads, and targeted jobs
+    for (const [id, ip, mount, wlTitle, secretLog] of [
+      ['box-a', '10.0.0.1', '/data-a', 'Box A Work', 'BOX A LOG'],
+      ['box-b', '10.0.0.2', '/data-b', 'Box B Private Work', 'PRIVATE LOG FROM BOX B'],
+    ] as const) {
+      await agentHeartbeatPost(
+        makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+          method: 'POST',
+          body: {
+            machineId: id,
+            hostname: `${id}.local`,
+            displayName: id.toUpperCase(),
+            os: 'linux',
+            arch: 'x64',
+            ipAddress: ip,
+            cpuCores: 4,
+            cpuPercent: 20,
+            memoryUsedBytes: 2_000,
+            memoryTotalBytes: 8_000,
+            loadAvg: [0.2, 0.2, 0.2],
+            uptimeSeconds: 100,
+            storage: [
+              {
+                mountPoint: mount,
+                deviceName: '/dev/sda1',
+                filesystem: 'ext4',
+                totalBytes: 100_000,
+                usedBytes: 50_000,
+                availableBytes: 50_000,
+              },
+            ],
+            workloads: [
+              { id: `wl-${id}`, title: wlTitle, harness: id === 'box-a' ? 'claude' : 'codex', logTail: secretLog },
+            ],
+          },
+        }),
+      );
+    }
+
+    const jobARes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Job A', type: 'noop', targetMachineId: 'box-a', payload: { owner: 'a' } },
+      }),
+    );
+    const jobAId = ((await jobARes.json()) as { job: { id: string } }).job.id;
+
+    const jobBRes = await jobsPost(
+      makeEvent<typeof jobsPost>(adminLocals, '/api/jobs', {
+        method: 'POST',
+        body: { title: 'Job B Secret', type: 'noop', targetMachineId: 'box-b', payload: { secret: 'BOX_B_SECRET' } },
+      }),
+    );
+    const jobBId = ((await jobBRes.json()) as { job: { id: string } }).job.id;
+
+    // Cross-machine detail reads & explicit ?machine=box-b filters -> 403 FORBIDDEN
+    expect(
+      (
+        await machineDetailGet(
+          makeEvent<typeof machineDetailGet>(boxAKey, '/api/machines/box-b', { params: { id: 'box-b' } }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await workloadDetailGet(
+          makeEvent<typeof workloadDetailGet>(boxAKey, '/api/workloads/wl-box-b', { params: { id: 'wl-box-b' } }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await jobDetailGet(makeEvent<typeof jobDetailGet>(boxAKey, `/api/jobs/${jobBId}`, { params: { id: jobBId } })))
+        .status,
+    ).toBe(403);
+    expect((await workloadsGet(makeEvent<typeof workloadsGet>(boxAKey, '/api/workloads?machine=box-b'))).status).toBe(
+      403,
+    );
+    expect((await storageGet(makeEvent<typeof storageGet>(boxAKey, '/api/storage?machine=box-b'))).status).toBe(403);
+    expect((await jobsGet(makeEvent<typeof jobsGet>(boxAKey, '/api/jobs?machine=box-b'))).status).toBe(403);
+
+    // Cross-machine targeted POST /api/jobs -> 403 FORBIDDEN; own machine target -> 201
+    expect(
+      (
+        await jobsPost(
+          makeEvent<typeof jobsPost>(boxAKey, '/api/jobs', {
+            method: 'POST',
+            body: { title: 'Cross Target', type: 'noop', targetMachineId: 'box-b' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await jobsPost(
+          makeEvent<typeof jobsPost>(boxAKey, '/api/jobs', {
+            method: 'POST',
+            body: { title: 'Own Target', type: 'noop', targetMachineId: 'box-a' },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+
+    // Own-machine detail reads succeed
+    expect(
+      (
+        await machineDetailGet(
+          makeEvent<typeof machineDetailGet>(boxAKey, '/api/machines/box-a', { params: { id: 'box-a' } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await workloadDetailGet(
+          makeEvent<typeof workloadDetailGet>(boxAKey, '/api/workloads/wl-box-a', { params: { id: 'wl-box-a' } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await jobDetailGet(makeEvent<typeof jobDetailGet>(boxAKey, `/api/jobs/${jobAId}`, { params: { id: jobAId } })))
+        .status,
+    ).toBe(200);
+
+    // Collection GETs return strictly box-a records, summaries, facets, and slots
+    const mRes = await machinesGet(makeEvent<typeof machinesGet>(boxAKey, '/api/machines'));
+    expect(mRes.status).toBe(200);
+    const mBody = (await mRes.json()) as {
+      machines: Array<{ id: string }>;
+      summary: { total: number; totalCores: number; activeWorkloads: number };
+    };
+    expect(mBody.machines.map((m) => m.id)).toEqual(['box-a']);
+    expect(mBody.summary.total).toBe(1);
+    expect(mBody.summary.totalCores).toBe(4);
+    expect(mBody.summary.activeWorkloads).toBe(1);
+
+    const wRes = await workloadsGet(makeEvent<typeof workloadsGet>(boxAKey, '/api/workloads'));
+    expect(wRes.status).toBe(200);
+    const wBody = (await wRes.json()) as {
+      workloads: Array<{ id: string; machineId: string }>;
+      facets: { machines: Array<{ id: string }>; harnesses: Array<{ name: string }> };
+    };
+    expect(wBody.workloads.map((w) => w.id)).toEqual(['wl-box-a']);
+    expect(wBody.facets.machines.map((m) => m.id)).toEqual(['box-a']);
+    expect(wBody.facets.harnesses.map((h) => h.name)).toEqual(['claude']);
+
+    const sRes = await storageGet(makeEvent<typeof storageGet>(boxAKey, '/api/storage'));
+    expect(sRes.status).toBe(200);
+    const sBody = (await sRes.json()) as { machines: Array<{ machineId: string }>; summary: { volumeCount: number } };
+    expect(sBody.machines.map((m) => m.machineId)).toEqual(['box-a']);
+    expect(sBody.summary.volumeCount).toBe(1);
+
+    const jRes = await jobsGet(makeEvent<typeof jobsGet>(boxAKey, '/api/jobs'));
+    expect(jRes.status).toBe(200);
+    const jBody = (await jRes.json()) as { jobs: Array<{ id: string; targetMachineId: string | null }> };
+    expect(jBody.jobs.every((j) => j.targetMachineId === 'box-a')).toBe(true);
+    expect(jBody.jobs.some((j) => j.id === jobBId)).toBe(false);
+
+    const qRes = await queueStatsGet(makeEvent<typeof queueStatsGet>(boxAKey, '/api/queue/stats'));
+    expect(qRes.status).toBe(200);
+    const qBody = (await qRes.json()) as { machines: Array<{ machineId: string }> };
+    expect(qBody.machines.map((m) => m.machineId)).toEqual(['box-a']);
+
+    // Unbound key, admin-scoped key, and browser session still see both machines
+    for (const fullLocals of [unboundKey, adminKey, adminLocals]) {
+      const allMachines = (await (
+        await machinesGet(makeEvent<typeof machinesGet>(fullLocals, '/api/machines'))
+      ).json()) as {
+        machines: Array<{ id: string }>;
+      };
+      expect(allMachines.machines.map((m) => m.id).sort()).toEqual(['box-a', 'box-b']);
+    }
+  });
+
+  test('rejects unsafe pagination pages and unsafe integer telemetry fields with 400 INVALID_INPUT (B5)', async () => {
+    await setupTempDataDir();
+    const adminLocals = makeSessionLocals('admin');
+
+    const overflowWl = await workloadsGet(
+      makeEvent<typeof workloadsGet>(adminLocals, '/api/workloads?page=999999999999999999999'),
+    );
+    expect(overflowWl.status).toBe(400);
+    expect(((await overflowWl.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+
+    const overflowJobs = await jobsGet(makeEvent<typeof jobsGet>(adminLocals, '/api/jobs?page=999999999999999999999'));
+    expect(overflowJobs.status).toBe(400);
+    expect(((await overflowJobs.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+
+    const tooLargePage = await jobsGet(makeEvent<typeof jobsGet>(adminLocals, '/api/jobs?page=1000001'));
+    expect(tooLargePage.status).toBe(400);
+
+    const unsafeMemHb = await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          machineId: 'unsafe-int-box',
+          hostname: 'unsafe.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 1e30,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 100,
+        },
+      }),
+    );
+    expect(unsafeMemHb.status).toBe(400);
+    expect(((await unsafeMemHb.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+
+    const unsafeUptimeHb = await agentHeartbeatPost(
+      makeEvent<typeof agentHeartbeatPost>(adminLocals, '/api/agent/heartbeat', {
+        method: 'POST',
+        body: {
+          machineId: 'unsafe-int-box',
+          hostname: 'unsafe.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 1e30,
+        },
+      }),
+    );
+    expect(unsafeUptimeHb.status).toBe(400);
+    expect(((await unsafeUptimeHb.json()) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+  });
 });

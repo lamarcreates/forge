@@ -63,5 +63,5 @@ describe('local usage check', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });

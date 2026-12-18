@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate, goto } from '$app/navigation';
-  import { forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
   import {
     formatBytes,
     formatPercent,
@@ -33,24 +33,30 @@
   const summary = $derived(storageData.summary);
   const hasActiveFilters = $derived(machineFilter !== '' || healthFilter !== 'all' || searchQuery.trim() !== '');
 
-  let activeController: AbortController | null = null;
+  const requestGuard = createRequestGuard();
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const clearPendingSearch = () => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+  };
+
   const fetchStorage = async () => {
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
+    const controller = requestGuard.begin();
     refreshing = true;
     try {
       const next = await forgeApi.listStorage(
         { machine: machineFilter, health: healthFilter, q: searchQuery },
         { signal: controller.signal },
       );
+      if (!requestGuard.isCurrent(controller)) return;
       storageData = next;
       loadError = '';
       sessionExpired = false;
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
       if (isForgeApiError(err) && err.status === 401) {
         sessionExpired = true;
         autoRefresh = false;
@@ -58,13 +64,14 @@
         loadError = isForgeApiError(err) ? err.message : 'Unable to refresh storage metrics.';
       }
     } finally {
-      if (activeController === controller) {
+      if (requestGuard.release(controller)) {
         refreshing = false;
       }
     }
   };
 
   const applyFilters = () => {
+    clearPendingSearch();
     const qs = serializeStorageFilters({
       machine: machineFilter,
       health: healthFilter,
@@ -75,13 +82,15 @@
   };
 
   const handleSearchInput = () => {
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    clearPendingSearch();
     searchTimer = setTimeout(() => {
+      searchTimer = undefined;
       applyFilters();
     }, 220);
   };
 
   const resetFilters = () => {
+    clearPendingSearch();
     machineFilter = '';
     healthFilter = 'all';
     searchQuery = '';
@@ -90,6 +99,7 @@
 
   afterNavigate(({ to, type }) => {
     if (!to || to.route.id !== '/storage' || type !== 'popstate') return;
+    clearPendingSearch();
     const parsed = parseStorageFilters(to.url.searchParams);
     machineFilter = parsed.machine;
     healthFilter = parsed.health;
@@ -98,8 +108,8 @@
   });
 
   $effect(() => () => {
-    activeController?.abort();
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    requestGuard.abort();
+    clearPendingSearch();
   });
 
   $effect(() => {

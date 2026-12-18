@@ -93,3 +93,6 @@ export const parseBearerToken = (header: string | null): string | null => {
   const token = match[1];
   return token.length > 0 && token.length <= 256 ? token : null;
 };
+
+export const allowDashboardBrowserAdmin = (locals: Pick<App.Locals, 'user'>): boolean =>
+  !locals.user || locals.user.role === 'admin' || locals.user.role === 'operator';

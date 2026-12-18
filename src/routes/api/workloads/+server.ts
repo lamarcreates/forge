@@ -4,6 +4,7 @@ import { readJsonBody } from '#lib/server/forge/http';
 import { getForgeStore } from '#lib/server/forge/runtime';
 import {
   enforceMachineBoundApiKey,
+  getBoundApiKeyMachineId,
   handleForgeStoreError,
   parsePagination,
   validateWorkloadCreateBody,
@@ -19,7 +20,13 @@ export const GET: RequestHandler = ({ locals, url }) => {
   if (!auth.ok) return auth.response;
 
   try {
-    const machine = url.searchParams.get('machine') ?? undefined;
+    const boundMachineId = getBoundApiKeyMachineId(auth);
+    const requestedMachine = url.searchParams.get('machine')?.trim() || undefined;
+    if (boundMachineId !== null && requestedMachine !== undefined && requestedMachine !== boundMachineId) {
+      const boundError = enforceMachineBoundApiKey(auth, requestedMachine);
+      if (boundError) return boundError;
+    }
+    const machine = boundMachineId ?? requestedMachine;
     const status = validateWorkloadStatusFilter(url.searchParams.get('status'));
     const harness = url.searchParams.get('harness') ?? undefined;
     const q = url.searchParams.get('q') ?? undefined;
@@ -28,6 +35,7 @@ export const GET: RequestHandler = ({ locals, url }) => {
 
     const result = getForgeStore().listWorkloads({
       ...(machine !== undefined ? { machine } : {}),
+      ...(boundMachineId !== null ? { restrictMachineId: boundMachineId } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(harness !== undefined ? { harness } : {}),
       ...(q !== undefined ? { q } : {}),

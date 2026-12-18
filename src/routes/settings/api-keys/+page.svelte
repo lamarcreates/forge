@@ -84,6 +84,7 @@
 
   const createKey = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (creating) return;
     createError = '';
     if (!name.trim()) {
       createError = 'Enter a name for this API key.';
@@ -126,6 +127,8 @@
       machineId = '';
       expiryChoice = 'never';
       await invalidateAll();
+    } catch {
+      createError = 'Could not create API key.';
     } finally {
       creating = false;
     }
@@ -142,6 +145,7 @@
   };
 
   const revokeKey = async (id: string) => {
+    if (revokingId) return;
     listError = '';
     revokingId = id;
     try {
@@ -157,6 +161,8 @@
       const nowIso = new Date().toISOString();
       keys = keys.map((item) => (item.id === id ? { ...item, revokedAt: nowIso } : item));
       await invalidateAll();
+    } catch {
+      listError = 'Could not revoke API key.';
     } finally {
       revokingId = null;
     }

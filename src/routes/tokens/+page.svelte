@@ -2,7 +2,7 @@
   import { afterNavigate, goto } from '$app/navigation';
   import { Effect, Layer } from 'effect';
   import { onMount } from 'svelte';
-  import { forgeApi, isAbortError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError } from '#lib/client/forge-api';
   import SubscriptionQuotaPanel from '#lib/components/forge/SubscriptionQuotaPanel.svelte';
   import { TabAtomRegistryLayer } from '#lib/ui/atoms';
   import { mountEffectUi, type MountedEffectUi } from '#lib/ui/mount';
@@ -54,16 +54,19 @@
 
   $effect(() => {
     if (typeof document === 'undefined' || data.subscriptionsData === null) return;
-    let controller: AbortController | null = null;
+    const requestGuard = createRequestGuard();
     let timer: ReturnType<typeof setInterval> | undefined;
 
     const poll = async () => {
-      controller?.abort();
-      controller = new AbortController();
+      const controller = requestGuard.begin();
       try {
-        subscriptionsData = await forgeApi.listSubscriptions(undefined, { signal: controller.signal });
+        const next = await forgeApi.listSubscriptions(undefined, { signal: controller.signal });
+        if (!requestGuard.isCurrent(controller)) return;
+        subscriptionsData = next;
       } catch (err) {
-        if (isAbortError(err)) return;
+        if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
+      } finally {
+        requestGuard.release(controller);
       }
     };
 
@@ -92,7 +95,7 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      controller?.abort();
+      requestGuard.abort();
     };
   });
 </script>

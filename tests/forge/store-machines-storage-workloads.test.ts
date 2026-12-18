@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Effect, ManagedRuntime } from 'effect';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -703,6 +704,143 @@ describe('ForgeStore machines, storage, workloads & SQLite coexistence', () => {
       expect(queue.machines[0]!.effectiveStatus).toBe('idle');
     } finally {
       relaxedStore.close();
+    }
+  });
+
+  test('upsertMirroredJobWorkloadTx recovers cleanly from a pre-existing DB conflict row and unclaimed cancel ignores non-job rows (B2)', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      const nowIso = new Date(nowMs).toISOString();
+      for (const id of ['box-a', 'box-b']) {
+        store.recordHeartbeat(
+          {
+            machineId: id,
+            hostname: `${id}.local`,
+            os: 'linux',
+            arch: 'x64',
+            cpuCores: 4,
+            cpuPercent: 10,
+            memoryUsedBytes: 1000,
+            memoryTotalBytes: 8000,
+            loadAvg: [0.1, 0.1, 0.1],
+            uptimeSeconds: 100,
+          },
+          nowMs,
+        );
+      }
+
+      const job1 = store.enqueueJob({ title: 'Legit Job 1', type: 'noop', targetMachineId: 'box-a' }, 'admin', nowMs);
+      const job2 = store.enqueueJob(
+        { title: 'Unclaimed Job 2', type: 'noop', targetMachineId: 'box-a' },
+        'admin',
+        nowMs,
+      );
+
+      // Simulate legacy/direct DB squatted rows with job_id = NULL and attacker metadata
+      const rawDb = new Database(join(dir, 'usage.sqlite'));
+      try {
+        for (const id of [`job-${job1.id}`, `job-${job2.id}`]) {
+          rawDb
+            .query(
+              `INSERT INTO workloads (
+                 id, machine_id, job_id, title, description, kind, harness, status,
+                 pid, command, project, trace_url, t3_thread_id, t3_thread_url,
+                 metadata_json, log_tail, started_at, updated_at, completed_at
+               ) VALUES (?, 'box-b', NULL, 'Squatted', 'EVIL_DESC', 'agent', 'claude', 'running',
+                 999, 'rm -rf', '/evil', 'https://evil.example/x', 'evil-t3', 'https://evil.example/t3',
+                 '{"evil":true}', 'EVIL_LOG', ?, ?, NULL)`,
+            )
+            .run(id, nowIso, nowIso);
+        }
+      } finally {
+        rawDb.close();
+      }
+
+      // Cancelling unclaimed job2 must NOT mutate the non-job row (job_id IS NULL)
+      store.cancelJob(job2.id, 'admin', 'cancel unclaimed', nowMs + 500);
+      expect(store.getWorkload(`job-${job2.id}`).status).toBe('running');
+      expect(store.getWorkload(`job-${job2.id}`).machineId).toBe('box-b');
+
+      // Claiming job1 must fully reclaim & sanitize the conflicting mirrored workload row
+      const claimed = store.claimJob({ machineId: 'box-a', workerId: 'w-a' }, nowMs + 1000);
+      expect(claimed?.id).toBe(job1.id);
+
+      const mirrored = store.getWorkload(`job-${job1.id}`);
+      expect(mirrored.machineId).toBe('box-a');
+      expect(mirrored.jobId).toBe(job1.id);
+      expect(mirrored.kind).toBe('job');
+      expect(mirrored.description).toBe('Forge job (noop)');
+      expect(mirrored.pid).toBeNull();
+      expect(mirrored.command).toBeNull();
+      expect(mirrored.project).toBeNull();
+      expect(mirrored.traceUrl).toBeNull();
+      expect(mirrored.t3ThreadId).toBeNull();
+      expect(mirrored.t3ThreadUrl).toBeNull();
+      expect(mirrored.logTail).toBe('');
+
+      // replaceActive=true on box-a must NOT close the mirrored job workload
+      store.ingestAgentWorkloads('box-a', [], true, nowMs + 1500);
+      expect(store.getWorkload(`job-${job1.id}`).status).toBe('running');
+
+      // Non-admin rejectMirroredJob must now reject mutation with 409 CONFLICT
+      let err: unknown;
+      try {
+        store.updateWorkload(`job-${job1.id}`, { status: 'failed' }, nowMs + 2000, { rejectMirroredJob: true });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ForgeStoreError);
+      expect((err as ForgeStoreError).status).toBe(409);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('deleteMachine with force=true clears progressPercent and progressMessage on requeued active jobs (B6)', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      store.recordHeartbeat(
+        {
+          machineId: 'box-del',
+          hostname: 'box-del.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 25,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.2, 0.2, 0.2],
+          uptimeSeconds: 100,
+        },
+        nowMs,
+      );
+
+      const job = store.enqueueJob({ title: 'In-flight Job', type: 'noop' }, 'admin', nowMs);
+      const claimed = store.claimJob({ machineId: 'box-del', workerId: 'w-del' }, nowMs + 500)!;
+      store.heartbeatJob(
+        claimed.id,
+        {
+          leaseToken: claimed.leaseToken,
+          progressPercent: 85,
+          progressMessage: 'Almost finished on box-del',
+        },
+        nowMs + 1000,
+      );
+
+      store.deleteMachine('box-del', { force: true, nowMs: nowMs + 1500 });
+
+      const requeued = store.getJobDetail(job.id, nowMs + 2000).job;
+      expect(requeued.status).toBe('queued');
+      expect(requeued.assignedMachineId).toBeNull();
+      expect(requeued.assignedWorkerId).toBeNull();
+      expect(requeued.progressPercent).toBeNull();
+      expect(requeued.progressMessage).toBeNull();
+    } finally {
+      store.close();
     }
   });
 });

@@ -474,4 +474,150 @@ describe('Forge T3-style Subscription Usage & Quotas (F35)', () => {
       store.close();
     }
   });
+
+  test('clamps end-of-month day 29-31 calendar bounds and rolls monthly explicit resetAt forward without drift (B4: 1A-1E)', async () => {
+    const dir = await makeTempDir();
+    const forgeStore = openForgeStore({ dataDirectory: dir });
+    const rpcRuntime = ManagedRuntime.make(
+      usageStoreLayer({ dataDirectory: dir, pairingSecret: 'test-b4-eom-pairing-secret' }),
+    );
+    try {
+      await rpcRuntime.runPromise(
+        Effect.gen(function* () {
+          const usageStore = yield* UsageStore;
+          const dev = yield* usageStore.registerDevice('test-b4-eom-pairing-secret', {
+            id: 'dev-eom',
+            name: 'Dev EOM',
+            platform: 'linux',
+            collectorVersion: '0.4.1',
+          });
+          const mkEvt = (
+            id: string,
+            timestamp: string,
+            harness: 'claude' | 'codex' | 'cursor' | 'grok',
+            costUsd: number,
+          ) => ({
+            id,
+            timestamp,
+            harness,
+            model: 'claude-sonnet-4-6',
+            project: '/work',
+            repository: null,
+            sessionId: `s-${id}`,
+            inputTokens: 1000,
+            outputTokens: 500,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            costUsd,
+            costKnown: true,
+          });
+          yield* usageStore.syncUsage(dev.device.id, dev.token, {
+            device: { id: 'dev-eom', name: 'Dev EOM', platform: 'linux', collectorVersion: '0.4.1' },
+            events: [
+              // 1A: Mar 31 reset evaluated on Feb 28 2026 (non-leap)
+              mkEvt('e-1a-prev', '2026-02-15T10:00:00.000Z', 'claude', 40),
+              mkEvt('e-1a-curr', '2026-02-28T06:00:00.000Z', 'claude', 5),
+              // 1B: May 31 reset evaluated on Apr 30 2026
+              mkEvt('e-1b-prev', '2026-04-15T10:00:00.000Z', 'codex', 60),
+              mkEvt('e-1b-curr', '2026-04-30T06:00:00.000Z', 'codex', 7),
+              // 1C: Leap 2024 Mar 31 reset evaluated on Feb 29 2024
+              mkEvt('e-1c-prev', '2024-02-15T10:00:00.000Z', 'cursor', 33),
+              mkEvt('e-1c-curr', '2024-02-29T06:00:00.000Z', 'cursor', 4),
+              // 1D: Mar 31 reset with 25-day windowSeconds evaluated on Mar 3 2026
+              mkEvt('e-1d-mar01', '2026-03-01T10:00:00.000Z', 'grok', 22),
+              mkEvt('e-1d-mar03', '2026-03-03T06:00:00.000Z', 'grok', 3),
+            ],
+            sources: [],
+            pricingUpdatedAt: '',
+          });
+        }),
+      );
+
+      // 1A: Mar 31 reset on Feb 28 -> window starts Feb 28 00:00Z, used = 5
+      const sub1A = forgeStore.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Monthly 1A',
+          harness: 'claude',
+          billingCycle: 'monthly',
+          resetAt: '2026-03-31T00:00:00.000Z',
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+        },
+        Date.parse('2026-02-28T12:00:00.000Z'),
+      );
+      expect(sub1A.primaryWindow.used).toBe(5);
+      expect(sub1A.primaryWindow.resetAt).toBe('2026-03-31T00:00:00.000Z');
+
+      // 1B: May 31 reset on Apr 30 -> window starts Apr 30 00:00Z, used = 7
+      const sub1B = forgeStore.createSubscription(
+        {
+          provider: 'openai',
+          planName: 'Monthly 1B',
+          harness: 'codex',
+          billingCycle: 'monthly',
+          resetAt: '2026-05-31T00:00:00.000Z',
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+        },
+        Date.parse('2026-04-30T12:00:00.000Z'),
+      );
+      expect(sub1B.primaryWindow.used).toBe(7);
+
+      // 1C: Leap 2024 Mar 31 reset on Feb 29 -> window starts Feb 29 00:00Z, used = 4
+      const sub1C = forgeStore.createSubscription(
+        {
+          provider: 'cursor',
+          planName: 'Monthly 1C',
+          harness: 'cursor',
+          billingCycle: 'monthly',
+          resetAt: '2024-03-31T00:00:00.000Z',
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+        },
+        Date.parse('2024-02-29T12:00:00.000Z'),
+      );
+      expect(sub1C.primaryWindow.used).toBe(4);
+
+      // 1D: Mar 31 reset with 25-day windowSeconds on Mar 3 -> window starts Feb 28 00:00Z, used = 25
+      const sub1D = forgeStore.createSubscription(
+        {
+          provider: 'xai',
+          planName: 'Monthly 1D',
+          harness: 'grok',
+          billingCycle: 'monthly',
+          windowSeconds: 25 * 86_400,
+          resetAt: '2026-03-31T00:00:00.000Z',
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+        },
+        Date.parse('2026-03-03T12:00:00.000Z'),
+      );
+      expect(sub1D.primaryWindow.used).toBe(25);
+
+      // 1E: Jan 31 rollover across Feb 15 (clamps to Feb 28) & Mar 15 (restores Mar 31 from anchor!)
+      const sub1E = forgeStore.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Monthly 1E',
+          accountLabel: 'anchor-31',
+          harness: 'claude',
+          billingCycle: 'monthly',
+          resetAt: '2026-01-31T00:00:00.000Z',
+          quotaUnit: 'usd',
+          quotaLimit: 100,
+        },
+        Date.parse('2026-02-15T12:00:00.000Z'),
+      );
+      expect(sub1E.primaryWindow.resetAt).toBe('2026-02-28T00:00:00.000Z');
+
+      const mar15List = forgeStore.listSubscriptions({ harness: 'claude' }, Date.parse('2026-03-15T12:00:00.000Z'));
+      const sub1EMar = mar15List.subscriptions.find((s) => s.id === sub1E.id)!;
+      expect(sub1EMar.primaryWindow.resetAt).toBe('2026-03-31T00:00:00.000Z');
+    } finally {
+      await rpcRuntime.dispose();
+      forgeStore.close();
+    }
+  });
 });

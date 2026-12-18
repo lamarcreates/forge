@@ -99,6 +99,7 @@ export interface MachineListFilters {
   readonly tag?: string | undefined;
   readonly os?: string | undefined;
   readonly q?: string | undefined;
+  readonly machineId?: string | undefined;
 }
 
 export interface StorageListFilters {
@@ -109,6 +110,7 @@ export interface StorageListFilters {
 
 export interface WorkloadListFilters {
   readonly machine?: string | undefined;
+  readonly restrictMachineId?: string | undefined;
   readonly status?: WorkloadStatus | undefined;
   readonly harness?: string | undefined;
   readonly q?: string | undefined;
@@ -828,12 +830,22 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
        ) VALUES (?, ?, ?, ?, ?, 'job', ?, ?, ?, ?, ?, '', ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          machine_id = excluded.machine_id,
+         job_id = excluded.job_id,
          title = excluded.title,
+         description = excluded.description,
+         kind = excluded.kind,
          harness = excluded.harness,
          status = excluded.status,
          progress_percent = excluded.progress_percent,
          progress_message = excluded.progress_message,
+         pid = NULL,
+         command = NULL,
+         project = NULL,
+         trace_url = NULL,
+         t3_thread_id = NULL,
+         t3_thread_url = NULL,
          metadata_json = excluded.metadata_json,
+         log_tail = '',
          updated_at = excluded.updated_at,
          completed_at = excluded.completed_at`,
     ).run(
@@ -864,7 +876,9 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     },
   ): void => {
     const workloadId = `job-${jobId}`;
-    const existing = db.query<{ id: string }, [string]>('SELECT id FROM workloads WHERE id = ?').get(workloadId);
+    const existing = db
+      .query<{ id: string }, [string, string]>('SELECT id FROM workloads WHERE id = ? AND job_id = ?')
+      .get(workloadId, jobId);
     if (!existing) return;
     db.query(
       `UPDATE workloads
@@ -873,7 +887,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
            progress_message = CASE WHEN ? THEN ? ELSE progress_message END,
            completed_at = CASE WHEN ? THEN ? ELSE completed_at END,
            updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND job_id = ?`,
     ).run(
       params.status,
       params.progressPercent !== undefined ? 1 : 0,
@@ -884,6 +898,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       params.completedAt ?? null,
       params.nowIso,
       workloadId,
+      jobId,
     );
   };
 
@@ -1074,6 +1089,13 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
 
       if (existing?.job_id !== null && existing?.job_id !== undefined) {
         throw new ForgeStoreError('CONFLICT', 409, 'Cannot overwrite Forge-managed job workload.');
+      }
+      if (id.startsWith('job-')) {
+        throw new ForgeStoreError(
+          'INVALID_INPUT',
+          400,
+          'Workload IDs starting with "job-" are reserved for Forge-managed jobs.',
+        );
       }
       if (existing && existing.machine_id !== machineId) {
         throw new ForgeStoreError('FORBIDDEN', 403, 'Workload belongs to a different machine.');
@@ -1513,7 +1535,12 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
   const listMachines = (filters: MachineListFilters = {}, nowMs: number = Date.now()): MachineListResponse => {
     maybeReclaimExpiredLeases(new Date(nowMs).toISOString());
 
-    const rows = db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
+    const restrictedMachineId = filters.machineId?.trim() || null;
+    const rows = restrictedMachineId
+      ? db
+          .query<MachineRow, [string]>('SELECT * FROM machines WHERE id = ? ORDER BY display_name ASC, id ASC')
+          .all(restrictedMachineId)
+      : db.query<MachineRow, []>('SELECT * FROM machines ORDER BY display_name ASC, id ASC').all();
     const allViews = rows.map((row) => buildMachineView(row, nowMs));
 
     let online = 0;
@@ -1541,19 +1568,40 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       else if (machine.effectiveStatus === 'degraded') degraded += 1;
     }
 
-    const activeWorkloads =
-      db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM workloads WHERE status = 'running'").get()
-        ?.count ?? 0;
-    const runningJobs =
-      db
-        .query<{ count: number }, []>("SELECT COUNT(*) AS count FROM forge_jobs WHERE status IN ('leased', 'running')")
-        .get()?.count ?? 0;
-    const queuedJobs =
-      db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM forge_jobs WHERE status = 'queued'").get()
-        ?.count ?? 0;
-    const allStorageRows = db
-      .query<{ utilization_percent: number }, []>('SELECT utilization_percent FROM storage_volumes')
-      .all();
+    const activeWorkloads = restrictedMachineId
+      ? (db
+          .query<{ count: number }, [string]>(
+            "SELECT COUNT(*) AS count FROM workloads WHERE status = 'running' AND machine_id = ?",
+          )
+          .get(restrictedMachineId)?.count ?? 0)
+      : (db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM workloads WHERE status = 'running'").get()
+          ?.count ?? 0);
+    const runningJobs = restrictedMachineId
+      ? (db
+          .query<{ count: number }, [string]>(
+            "SELECT COUNT(*) AS count FROM forge_jobs WHERE status IN ('leased', 'running') AND assigned_machine_id = ?",
+          )
+          .get(restrictedMachineId)?.count ?? 0)
+      : (db
+          .query<{ count: number }, []>(
+            "SELECT COUNT(*) AS count FROM forge_jobs WHERE status IN ('leased', 'running')",
+          )
+          .get()?.count ?? 0);
+    const queuedJobs = restrictedMachineId
+      ? (db
+          .query<{ count: number }, [string, string]>(
+            "SELECT COUNT(*) AS count FROM forge_jobs WHERE status = 'queued' AND (assigned_machine_id = ? OR target_machine_id = ?)",
+          )
+          .get(restrictedMachineId, restrictedMachineId)?.count ?? 0)
+      : (db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM forge_jobs WHERE status = 'queued'").get()
+          ?.count ?? 0);
+    const allStorageRows = restrictedMachineId
+      ? db
+          .query<{ utilization_percent: number }, [string]>(
+            'SELECT utilization_percent FROM storage_volumes WHERE machine_id = ?',
+          )
+          .all(restrictedMachineId)
+      : db.query<{ utilization_percent: number }, []>('SELECT utilization_percent FROM storage_volumes').all();
     let storageWarnings = 0;
     let storageCriticals = 0;
     for (const vol of allStorageRows) {
@@ -1767,6 +1815,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
                assigned_worker_id = NULL,
                lease_token = NULL,
                lease_expires_at = NULL,
+               progress_percent = NULL,
+               progress_message = NULL,
                scheduled_for = NULL,
                updated_at = ?
            WHERE id = ?`,
@@ -2027,6 +2077,13 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       if (existing) {
         throw new ForgeStoreError('CONFLICT', 409, `Workload "${id}" already exists.`);
       }
+      if (id.startsWith('job-')) {
+        throw new ForgeStoreError(
+          'INVALID_INPUT',
+          400,
+          'Workload IDs starting with "job-" are reserved for Forge-managed jobs.',
+        );
+      }
 
       db.query(
         `INSERT INTO workloads (
@@ -2073,12 +2130,15 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     const limit = filters.limit ?? 50;
     const offset = (page - 1) * limit;
 
+    const restrictedMachineId = filters.restrictMachineId?.trim() || null;
+    const effectiveMachine = restrictedMachineId ?? filters.machine?.trim() ?? undefined;
+
     const conditions: string[] = [];
     const params: string[] = [];
 
-    if (filters.machine) {
+    if (effectiveMachine) {
       conditions.push('w.machine_id = ?');
-      params.push(filters.machine.trim());
+      params.push(effectiveMachine);
     }
     if (filters.status) {
       conditions.push('w.status = ?');
@@ -2133,34 +2193,65 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       )
       .all(...params, limit, offset);
 
-    const machineFacets = db
-      .query<{ id: string; displayName: string; count: number }, []>(
-        `SELECT w.machine_id AS id, COALESCE(m.display_name, w.machine_id) AS displayName, COUNT(*) AS count
-         FROM workloads w
-         LEFT JOIN machines m ON m.id = w.machine_id
-         GROUP BY w.machine_id
-         ORDER BY count DESC, displayName ASC`,
-      )
-      .all();
+    const machineFacets = restrictedMachineId
+      ? db
+          .query<{ id: string; displayName: string; count: number }, [string]>(
+            `SELECT w.machine_id AS id, COALESCE(m.display_name, w.machine_id) AS displayName, COUNT(*) AS count
+             FROM workloads w
+             LEFT JOIN machines m ON m.id = w.machine_id
+             WHERE w.machine_id = ?
+             GROUP BY w.machine_id
+             ORDER BY count DESC, displayName ASC`,
+          )
+          .all(restrictedMachineId)
+      : db
+          .query<{ id: string; displayName: string; count: number }, []>(
+            `SELECT w.machine_id AS id, COALESCE(m.display_name, w.machine_id) AS displayName, COUNT(*) AS count
+             FROM workloads w
+             LEFT JOIN machines m ON m.id = w.machine_id
+             GROUP BY w.machine_id
+             ORDER BY count DESC, displayName ASC`,
+          )
+          .all();
 
-    const harnessFacets = db
-      .query<{ name: string; count: number }, []>(
-        `SELECT harness AS name, COUNT(*) AS count
-         FROM workloads
-         WHERE harness IS NOT NULL AND harness != ''
-         GROUP BY harness
-         ORDER BY count DESC, name ASC`,
-      )
-      .all();
+    const harnessFacets = restrictedMachineId
+      ? db
+          .query<{ name: string; count: number }, [string]>(
+            `SELECT harness AS name, COUNT(*) AS count
+             FROM workloads
+             WHERE machine_id = ? AND harness IS NOT NULL AND harness != ''
+             GROUP BY harness
+             ORDER BY count DESC, name ASC`,
+          )
+          .all(restrictedMachineId)
+      : db
+          .query<{ name: string; count: number }, []>(
+            `SELECT harness AS name, COUNT(*) AS count
+             FROM workloads
+             WHERE harness IS NOT NULL AND harness != ''
+             GROUP BY harness
+             ORDER BY count DESC, name ASC`,
+          )
+          .all();
 
-    const statusFacets = db
-      .query<{ status: WorkloadStatus; count: number }, []>(
-        `SELECT status, COUNT(*) AS count
-         FROM workloads
-         GROUP BY status
-         ORDER BY count DESC, status ASC`,
-      )
-      .all();
+    const statusFacets = restrictedMachineId
+      ? db
+          .query<{ status: WorkloadStatus; count: number }, [string]>(
+            `SELECT status, COUNT(*) AS count
+             FROM workloads
+             WHERE machine_id = ?
+             GROUP BY status
+             ORDER BY count DESC, status ASC`,
+          )
+          .all(restrictedMachineId)
+      : db
+          .query<{ status: WorkloadStatus; count: number }, []>(
+            `SELECT status, COUNT(*) AS count
+             FROM workloads
+             GROUP BY status
+             ORDER BY count DESC, status ASC`,
+          )
+          .all();
 
     return {
       workloads: rows.map(toWorkload),

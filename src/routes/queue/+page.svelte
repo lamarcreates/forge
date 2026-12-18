@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate, goto } from '$app/navigation';
-  import { forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
+  import { createRequestGuard, forgeApi, isAbortError, isForgeApiError } from '#lib/client/forge-api';
   import {
     formatDurationMs,
     formatPercent,
@@ -75,7 +75,6 @@
     return names;
   });
 
-  let activeController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   const currentFilters = () => ({
@@ -93,10 +92,17 @@
     void goto(`/queue${qs}`, { shallow: true, replace: true, reset: false });
   };
 
+  const requestGuard = createRequestGuard();
+
+  const clearPendingSearch = () => {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+  };
+
   const fetchQueue = async () => {
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
+    const controller = requestGuard.begin();
     refreshing = true;
     try {
       const [statsRes, jobsRes, machinesRes] = await Promise.all([
@@ -114,13 +120,14 @@
         ),
         forgeApi.listMachines(undefined, { signal: controller.signal }).catch(() => null),
       ]);
+      if (!requestGuard.isCurrent(controller)) return;
       stats = statsRes;
       jobsData = jobsRes;
       if (machinesRes) machines = machinesRes.machines;
       loadError = '';
       sessionExpired = false;
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !requestGuard.isCurrent(controller)) return;
       if (isForgeApiError(err) && err.status === 401) {
         sessionExpired = true;
         autoRefresh = false;
@@ -128,26 +135,29 @@
         loadError = isForgeApiError(err) ? err.message : 'Unable to refresh Forge queue.';
       }
     } finally {
-      if (activeController === controller) {
+      if (requestGuard.release(controller)) {
         refreshing = false;
       }
     }
   };
 
   const applyFilters = (resetPage = true) => {
+    clearPendingSearch();
     if (resetPage) pageNum = 1;
     syncUrl();
     void fetchQueue();
   };
 
   const handleSearchInput = () => {
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    clearPendingSearch();
     searchTimer = setTimeout(() => {
+      searchTimer = undefined;
       applyFilters(true);
     }, 220);
   };
 
   const resetFilters = () => {
+    clearPendingSearch();
     statusFilter = 'all';
     priorityFilter = 'all';
     machineFilter = '';
@@ -211,6 +221,7 @@
 
   afterNavigate(({ to, type }) => {
     if (!to || to.route.id !== '/queue' || type !== 'popstate') return;
+    clearPendingSearch();
     const parsed = parseQueueFilters(to.url.searchParams);
     chartWindow = parsed.window;
     statusFilter = parsed.status;
@@ -223,8 +234,8 @@
   });
 
   $effect(() => () => {
-    activeController?.abort();
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    requestGuard.abort();
+    clearPendingSearch();
   });
 
   $effect(() => {

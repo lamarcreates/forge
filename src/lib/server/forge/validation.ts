@@ -183,8 +183,8 @@ export const validateBoundedInt = (value: unknown, field: string, min: number, m
 };
 
 export const validateNonNegativeInt = (value: unknown, field: string): number => {
-  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    invalid(`${field} must be a non-negative integer.`);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    invalid(`${field} must be a non-negative safe integer.`);
   }
   return value;
 };
@@ -498,8 +498,13 @@ export const validateHeartbeatBody = (body: JsonObject): MachineHeartbeatInput =
     invalid('memoryUsedBytes cannot exceed memoryTotalBytes.');
   }
   const loadAvg = validateLoadAvg(body.loadAvg, 'loadAvg');
-  if (typeof body.uptimeSeconds !== 'number' || !Number.isFinite(body.uptimeSeconds) || body.uptimeSeconds < 0) {
-    invalid('uptimeSeconds must be a finite non-negative number.');
+  if (
+    typeof body.uptimeSeconds !== 'number' ||
+    !Number.isFinite(body.uptimeSeconds) ||
+    body.uptimeSeconds < 0 ||
+    body.uptimeSeconds > Number.MAX_SAFE_INTEGER
+  ) {
+    invalid('uptimeSeconds must be a finite non-negative number within safe integer range.');
   }
   const uptimeSeconds = Math.floor(body.uptimeSeconds);
   const maxConcurrency =
@@ -1030,8 +1035,10 @@ export const parsePagination = (
   }
   const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
   const limit = limitRaw ? Number.parseInt(limitRaw, 10) : defaultLimit;
-  if (!Number.isInteger(page) || page < 1) invalid('page must be a positive integer.');
-  if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) {
+    invalid('page must be an integer between 1 and 1000000.');
+  }
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxLimit) {
     invalid(`limit must be an integer between 1 and ${maxLimit}.`);
   }
   return { page, limit };
