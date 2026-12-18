@@ -119,4 +119,62 @@ describe('subs terminal formatting', () => {
     expect(text).toContain('[██████░░░░]');
     expect(text).toContain('resets in 4d 6h');
   });
+
+  test('formatSubscriptionsReport displays worst status across primary and secondary windows', () => {
+    const now = Date.parse('2026-12-18T10:00:00.000Z');
+    const healthyPrimaryExhaustedSecondary = makeSub({
+      id: 'sub-dual-exhausted',
+      planName: 'Claude Max Dual',
+      primaryWindow: {
+        ...makeSub().primaryWindow,
+        used: 9,
+        percentUsed: 20,
+        percentRemaining: 80,
+        status: 'healthy',
+      },
+      secondaryWindow: {
+        ...makeSub().secondaryWindow!,
+        used: 260,
+        remaining: 0,
+        percentUsed: 104,
+        percentRemaining: 0,
+        status: 'exhausted',
+      },
+    });
+    const warningPrimaryCriticalSecondary = makeSub({
+      id: 'sub-dual-critical',
+      planName: 'Codex Pro Dual',
+      provider: 'openai',
+      harness: 'codex',
+      primaryWindow: {
+        ...makeSub().primaryWindow,
+        status: 'warning',
+      },
+      secondaryWindow: {
+        ...makeSub().secondaryWindow!,
+        used: 235,
+        remaining: 15,
+        percentUsed: 94,
+        percentRemaining: 6,
+        status: 'critical',
+      },
+    });
+
+    const response: SubscriptionListResponse = {
+      subscriptions: [healthyPrimaryExhaustedSecondary, warningPrimaryCriticalSecondary],
+      summary: {
+        totalActive: 2,
+        totalMonthlyCostUsd: 400,
+        totalApiEquivalentUsd: 684.2,
+        warningCount: 0,
+        criticalCount: 1,
+        exhaustedCount: 1,
+      },
+    };
+
+    const text = formatSubscriptionsReport(response, now);
+    expect(text).toContain('1 critical · 1 exhausted');
+    expect(text).toContain('Claude Max Dual [Primary] (anthropic · claude) [exhausted]');
+    expect(text).toContain('Codex Pro Dual [Primary] (openai · codex) [critical]');
+  });
 });

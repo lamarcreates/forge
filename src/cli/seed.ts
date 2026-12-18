@@ -337,7 +337,7 @@ const buildSeedSubscriptions = (nowMs: number): SeedSubscriptionBlueprint[] => {
         quotaUnit: 'usd',
         quotaLimit: 45,
         monthlyPriceUsd: 200,
-        overrideUsed: 35.1, // 78% -> warning
+        overrideUsed: 36.9, // 82% -> warning
         resetAt: inHours(2.75),
         secondaryWindowLabel: 'Weekly',
         secondaryWindowSeconds: 604_800,
@@ -350,7 +350,7 @@ const buildSeedSubscriptions = (nowMs: number): SeedSubscriptionBlueprint[] => {
         harness: 'claude',
         planName: 'Claude Max',
         accountLabel: 'Primary',
-        primaryUsed: 35.1,
+        primaryUsed: 36.9,
         primaryLimit: 45,
         primaryResetAt: inHours(2.75),
         secondaryUsed: 162.5,

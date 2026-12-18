@@ -590,7 +590,10 @@ const toMetricsSample = (row: MetricsHistoryRow): MachineMetricsSample => ({
   activeSlots: row.active_slots,
 });
 
-const toStorageVolume = (row: StorageVolumeRow): StorageVolume => ({
+const toStorageVolume = (
+  row: StorageVolumeRow,
+  thresholds: { readonly warnPercent: number; readonly critPercent: number },
+): StorageVolume => ({
   id: row.id,
   machineId: row.machine_id,
   mountPoint: row.mount_point,
@@ -601,7 +604,7 @@ const toStorageVolume = (row: StorageVolumeRow): StorageVolume => ({
   usedBytes: row.used_bytes,
   availableBytes: row.available_bytes,
   utilizationPercent: row.utilization_percent,
-  health: row.health,
+  health: classifyStorageHealth(row.utilization_percent, thresholds),
   updatedAt: row.updated_at,
 });
 
@@ -722,8 +725,8 @@ export interface ForgeStore {
     nowMs?: number,
   ) => { readonly updatedCount: number; readonly workloads: readonly Workload[] };
   createWorkload: (input: WorkloadCreateInput, nowMs?: number) => Workload;
-  listWorkloads: (filters?: WorkloadListFilters) => WorkloadListResponse;
-  getWorkload: (id: string) => Workload;
+  listWorkloads: (filters?: WorkloadListFilters, nowMs?: number) => WorkloadListResponse;
+  getWorkload: (id: string, nowMs?: number) => Workload;
   updateWorkload: (
     id: string,
     patch: WorkloadPatchInput,
@@ -759,6 +762,10 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
   const env = options.env ?? process.env;
   const databasePath = resolveAuthDatabasePath(options, env);
   const config = resolveConfig(options.config);
+  const storageThresholds = {
+    warnPercent: config.storageWarnPercent,
+    critPercent: config.storageCritPercent,
+  };
 
   if (databasePath !== ':memory:') {
     mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
@@ -899,6 +906,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
                assigned_worker_id = NULL,
                lease_token = NULL,
                lease_expires_at = NULL,
+               progress_percent = NULL,
+               progress_message = NULL,
                scheduled_for = NULL,
                updated_at = ?
            WHERE id = ?`,
@@ -914,6 +923,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
         );
         updateExistingMirroredJobWorkloadTx(row.id, {
           status: 'queued',
+          progressPercent: 0,
           progressMessage: 'Lease expired; requeued.',
           completedAt: null,
           nowIso,
@@ -1259,15 +1269,14 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       .get(row.id);
     const runningJobsCount = runningJobsRow?.count ?? 0;
 
-    const critDiskRow = db
-      .query<{ found: number }, [string, number]>(
-        `SELECT 1 AS found FROM storage_volumes
-         WHERE machine_id = ?
-           AND (health = 'critical' OR utilization_percent >= ?)
-         LIMIT 1`,
+    const machineStorageRows = db
+      .query<{ utilization_percent: number }, [string]>(
+        'SELECT utilization_percent FROM storage_volumes WHERE machine_id = ?',
       )
-      .get(row.id, config.storageCritPercent);
-    const hasCriticalDisk = critDiskRow !== null;
+      .all(row.id);
+    const hasCriticalDisk = machineStorageRows.some(
+      (v) => classifyStorageHealth(v.utilization_percent, storageThresholds) === 'critical',
+    );
 
     const computed = computeMachineStatus(
       {
@@ -1542,12 +1551,16 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     const queuedJobs =
       db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM forge_jobs WHERE status = 'queued'").get()
         ?.count ?? 0;
-    const storageWarnings =
-      db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM storage_volumes WHERE health = 'warning'").get()
-        ?.count ?? 0;
-    const storageCriticals =
-      db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM storage_volumes WHERE health = 'critical'").get()
-        ?.count ?? 0;
+    const allStorageRows = db
+      .query<{ utilization_percent: number }, []>('SELECT utilization_percent FROM storage_volumes')
+      .all();
+    let storageWarnings = 0;
+    let storageCriticals = 0;
+    for (const vol of allStorageRows) {
+      const health = classifyStorageHealth(vol.utilization_percent, storageThresholds);
+      if (health === 'warning') storageWarnings += 1;
+      else if (health === 'critical') storageCriticals += 1;
+    }
 
     const statusFilter = filters.status?.trim().toLowerCase();
     const tagFilter = filters.tag?.trim().toLowerCase();
@@ -1659,7 +1672,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     return {
       machine: buildMachineView(row, nowMs),
       history: historyRows.map(toMetricsSample),
-      volumes: volumeRows.map(toStorageVolume),
+      volumes: volumeRows.map((v) => toStorageVolume(v, storageThresholds)),
       workloads: workloadRows.map((w) => toWorkload({ ...w, machine_display_name: row.display_name })),
       jobs: jobRows.map(toForgeJob),
       linkedDevice,
@@ -1845,7 +1858,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
 
     const volumesByMachine = new Map<string, StorageVolume[]>();
     for (const row of volumeRows) {
-      const vol = toStorageVolume(row);
+      const vol = toStorageVolume(row, storageThresholds);
       const list = volumesByMachine.get(vol.machineId) ?? [];
       list.push(vol);
       volumesByMachine.set(vol.machineId, list);
@@ -1868,9 +1881,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       if (machineFilter && mRow.id !== machineFilter) continue;
 
       const allMachineVolumes = volumesByMachine.get(mRow.id) ?? [];
-      const hasCriticalDisk = allMachineVolumes.some(
-        (v) => v.health === 'critical' || v.utilizationPercent >= config.storageCritPercent,
-      );
+      const hasCriticalDisk = allMachineVolumes.some((v) => v.health === 'critical');
       const computed = computeMachineStatus(
         {
           lastHeartbeatAt: mRow.last_heartbeat_at,
@@ -2055,7 +2066,9 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     });
   };
 
-  const listWorkloads = (filters: WorkloadListFilters = {}): WorkloadListResponse => {
+  const listWorkloads = (filters: WorkloadListFilters = {}, nowMs: number = Date.now()): WorkloadListResponse => {
+    maybeReclaimExpiredLeases(new Date(nowMs).toISOString());
+
     const page = filters.page ?? 1;
     const limit = filters.limit ?? 50;
     const offset = (page - 1) * limit;
@@ -2162,7 +2175,9 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     };
   };
 
-  const getWorkload = (id: string): Workload => {
+  const getWorkload = (id: string, nowMs: number = Date.now()): Workload => {
+    maybeReclaimExpiredLeases(new Date(nowMs).toISOString());
+
     const row = db
       .query<WorkloadRow, [string]>(
         `SELECT w.*, m.display_name AS machine_display_name
@@ -2489,7 +2504,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
            WHERE status = 'queued'
              AND (scheduled_for IS NULL OR scheduled_for <= ?)
              AND (target_machine_id IS NULL OR target_machine_id = ?)
-           ORDER BY priority DESC, created_at ASC, id ASC`,
+           ORDER BY priority DESC, created_at ASC, rowid ASC`,
         )
         .all(nowIso, input.machineId);
 
@@ -2518,6 +2533,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
                assigned_worker_id = ?,
                lease_token = ?,
                lease_expires_at = ?,
+               progress_percent = 0,
+               progress_message = NULL,
                started_at = COALESCE(started_at, ?),
                updated_at = ?
            WHERE id = ? AND status = 'queued'`,
@@ -2532,7 +2549,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
       upsertMirroredJobWorkloadTx(claimedRow, {
         machineId: input.machineId,
         status: 'running',
-        progressPercent: claimedRow.progress_percent ?? 0,
+        progressPercent: 0,
         progressMessage: `Claimed by ${input.workerId}`,
         completedAt: null,
         nowIso,
@@ -2737,6 +2754,8 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
           `UPDATE forge_jobs
            SET status = 'queued',
                error_message = ?,
+               progress_percent = NULL,
+               progress_message = NULL,
                scheduled_for = ?,
                assigned_machine_id = NULL,
                assigned_worker_id = NULL,
@@ -2766,6 +2785,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
         );
         updateExistingMirroredJobWorkloadTx(id, {
           status: 'queued',
+          progressPercent: 0,
           progressMessage: `Retry scheduled in ${backoffSeconds}s: ${input.errorMessage}`,
           completedAt: null,
           nowIso,
@@ -2822,6 +2842,7 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
     const nowIso = new Date(nowMs).toISOString();
 
     return runImmediate(db, () => {
+      reclaimExpiredLeasesTx(nowIso);
       const existing = db.query<ForgeJobRow, [string]>('SELECT * FROM forge_jobs WHERE id = ?').get(id);
       if (!existing) {
         throw new ForgeStoreError('NOT_FOUND', 404, `Job "${id}" not found.`);
@@ -2977,13 +2998,12 @@ export const openForgeStore = (options: ForgeStoreOptions = {}): ForgeStore => {
 
     const machines: QueueMachineSlot[] = machineRows.map((mRow) => {
       const activeSlots = slotMap.get(mRow.id) ?? 0;
-      const critDisk =
-        db
-          .query<{ found: number }, [string, number]>(
-            `SELECT 1 AS found FROM storage_volumes
-             WHERE machine_id = ? AND (health = 'critical' OR utilization_percent >= ?) LIMIT 1`,
-          )
-          .get(mRow.id, config.storageCritPercent) !== null;
+      const critDisk = db
+        .query<{ utilization_percent: number }, [string]>(
+          'SELECT utilization_percent FROM storage_volumes WHERE machine_id = ?',
+        )
+        .all(mRow.id)
+        .some((v) => classifyStorageHealth(v.utilization_percent, storageThresholds) === 'critical');
       const computed = computeMachineStatus(
         {
           lastHeartbeatAt: mRow.last_heartbeat_at,

@@ -608,4 +608,101 @@ describe('ForgeStore machines, storage, workloads & SQLite coexistence', () => {
       store.close();
     }
   });
+
+  test('re-evaluates storage health consistently against live thresholds across listMachines, getMachineDetail, listStorage, and getQueueStats', async () => {
+    const dir = await makeTempDir();
+    const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+
+    // Ingest an 85% disk volume under default thresholds (warn=80, crit=90 -> stored as 'warning')
+    const initialStore = openForgeStore({
+      dataDirectory: dir,
+      config: { storageWarnPercent: 80, storageCritPercent: 90 },
+    });
+    try {
+      initialStore.recordHeartbeat(
+        {
+          machineId: 'thresh-box',
+          hostname: 'thresh-box.local',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 8000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 100,
+          storage: [
+            {
+              mountPoint: '/',
+              deviceName: '/dev/nvme0n1p1',
+              filesystem: 'ext4',
+              totalBytes: 1000,
+              usedBytes: 850,
+              availableBytes: 150,
+            },
+          ],
+        },
+        nowMs,
+      );
+      expect(initialStore.listMachines({}, nowMs).summary.storageWarnings).toBe(1);
+      expect(initialStore.listMachines({}, nowMs).summary.storageCriticals).toBe(0);
+      expect(initialStore.listMachines({}, nowMs).machines[0]!.effectiveStatus).toBe('idle');
+    } finally {
+      initialStore.close();
+    }
+
+    // Reopen with stricter thresholds (warn=70, crit=82 -> 85% is now 'critical' everywhere)
+    const strictStore = openForgeStore({
+      dataDirectory: dir,
+      config: { storageWarnPercent: 70, storageCritPercent: 82 },
+    });
+    try {
+      const machines = strictStore.listMachines({}, nowMs);
+      expect(machines.machines[0]!.effectiveStatus).toBe('degraded');
+      expect(machines.summary.storageWarnings).toBe(0);
+      expect(machines.summary.storageCriticals).toBe(1);
+
+      const detail = strictStore.getMachineDetail('thresh-box', '1h', nowMs);
+      expect(detail.volumes[0]!.health).toBe('critical');
+      expect(detail.machine.effectiveStatus).toBe('degraded');
+
+      const storage = strictStore.listStorage({}, nowMs);
+      expect(storage.summary.warningCount).toBe(0);
+      expect(storage.summary.criticalCount).toBe(1);
+      expect(storage.machines[0]!.volumes[0]!.health).toBe('critical');
+      expect(storage.machines[0]!.effectiveStatus).toBe('degraded');
+
+      const queue = strictStore.getQueueStats('1h', nowMs);
+      expect(queue.machines[0]!.effectiveStatus).toBe('degraded');
+    } finally {
+      strictStore.close();
+    }
+
+    // Reopen with relaxed thresholds (warn=90, crit=95 -> 85% is now 'healthy' everywhere)
+    const relaxedStore = openForgeStore({
+      dataDirectory: dir,
+      config: { storageWarnPercent: 90, storageCritPercent: 95 },
+    });
+    try {
+      const machines = relaxedStore.listMachines({}, nowMs);
+      expect(machines.machines[0]!.effectiveStatus).toBe('idle');
+      expect(machines.summary.storageWarnings).toBe(0);
+      expect(machines.summary.storageCriticals).toBe(0);
+
+      const detail = relaxedStore.getMachineDetail('thresh-box', '1h', nowMs);
+      expect(detail.volumes[0]!.health).toBe('healthy');
+
+      const storage = relaxedStore.listStorage({}, nowMs);
+      expect(storage.summary.warningCount).toBe(0);
+      expect(storage.summary.criticalCount).toBe(0);
+      expect(storage.alerts).toEqual([]);
+      expect(storage.machines[0]!.volumes[0]!.health).toBe('healthy');
+      expect(storage.machines[0]!.effectiveStatus).toBe('idle');
+
+      const queue = relaxedStore.getQueueStats('1h', nowMs);
+      expect(queue.machines[0]!.effectiveStatus).toBe('idle');
+    } finally {
+      relaxedStore.close();
+    }
+  });
 });

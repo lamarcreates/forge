@@ -86,6 +86,24 @@ const formatWindowLine = (win: SubscriptionWindowView, unit: SubscriptionQuotaUn
   return `  ${win.label.padEnd(12)} ${bar}  ${String(pctUsed).padStart(3)}% used · ${String(pctLeft).padStart(3)}% left  (${usedStr} / ${limitStr})  resets in ${countdown}  [${win.source}]`;
 };
 
+const statusSeverity = (status: SubscriptionWindowView['status']): number => {
+  switch (status) {
+    case 'exhausted':
+      return 3;
+    case 'critical':
+      return 2;
+    case 'warning':
+      return 1;
+    case 'healthy':
+      return 0;
+  }
+};
+
+export const worstSubscriptionStatus = (sub: SubscriptionView): SubscriptionWindowView['status'] =>
+  sub.secondaryWindow && statusSeverity(sub.secondaryWindow.status) > statusSeverity(sub.primaryWindow.status)
+    ? sub.secondaryWindow.status
+    : sub.primaryWindow.status;
+
 export const formatSubscriptionBlock = (sub: SubscriptionView, nowMs = Date.now()): string => {
   const acct = sub.accountLabel ? ` [${sub.accountLabel}]` : '';
   const disabledTag = sub.enabled ? '' : ' [disabled]';
@@ -95,7 +113,7 @@ export const formatSubscriptionBlock = (sub: SubscriptionView, nowMs = Date.now(
     const ratio = sub.valueRatio !== null ? ` (${sub.valueRatio.toFixed(2)}x value)` : '';
     costBits.push(`API equiv ${formatUsd(sub.apiEquivalentUsd)}${ratio}`);
   }
-  const titleLine = `${sub.planName}${acct} (${sub.provider} · ${sub.harness}) [${sub.primaryWindow.status}]${disabledTag}${costBits.length > 0 ? `  ${costBits.join(' · ')}` : ''}`;
+  const titleLine = `${sub.planName}${acct} (${sub.provider} · ${sub.harness}) [${worstSubscriptionStatus(sub)}]${disabledTag}${costBits.length > 0 ? `  ${costBits.join(' · ')}` : ''}`;
   const lines = [titleLine, formatWindowLine(sub.primaryWindow, sub.quotaUnit, nowMs)];
   if (sub.secondaryWindow) {
     lines.push(formatWindowLine(sub.secondaryWindow, sub.quotaUnit, nowMs));

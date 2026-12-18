@@ -830,3 +830,59 @@ test('POST /setup form action returns 403 immediately after setup completes even
     );
   }
 });
+
+test('DELETE /api/keys/:id returns 403 FORBIDDEN for viewer on both existing and non-existent IDs without revoking keys', async () => {
+  const dir = await makeTempDir();
+  process.env.FORGE_DATA_DIR = dir;
+  const store = openAuthStore({ dataDirectory: dir });
+  try {
+    const admin = await store.bootstrapAdmin({
+      username: 'keyadmin',
+      email: 'keyadmin@forge.test',
+      password: 'keyadmin-password-123',
+    });
+    const viewerUser = await store.createUser({
+      username: 'keyviewer',
+      email: 'keyviewer@forge.test',
+      password: 'keyviewer-password-123',
+      role: 'viewer',
+    });
+    const viewerAuth = await store.authenticatePassword('keyviewer', 'keyviewer-password-123');
+    expect(viewerAuth).not.toBeNull();
+
+    const created = store.createApiKey({
+      name: 'agent-key',
+      scopes: ['telemetry:write'],
+      createdByUserId: admin.user.id,
+    });
+    // Also test a key previously owned by the user before demotion to viewer
+    const ownKey = store.createApiKey({
+      name: 'demoted-viewer-key',
+      scopes: ['telemetry:write'],
+      createdByUserId: viewerUser.id,
+    });
+
+    const viewerLocals: App.Locals = {
+      passcodeEnabled: true,
+      dashboardAuthenticated: true,
+      authMethod: 'session',
+      user: viewerAuth?.user ?? null,
+      session: viewerAuth?.session ?? null,
+    };
+
+    for (const targetId of [created.apiKey.id, ownKey.apiKey.id, '00000000-0000-4000-8000-000000000000']) {
+      const res = await keyDelete({
+        locals: viewerLocals,
+        params: { id: targetId },
+      } as unknown as Parameters<typeof keyDelete>[0]);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    }
+
+    // Both keys remain active and unrevoked
+    expect(store.authenticateApiKey(created.secretKey)).not.toBeNull();
+    expect(store.authenticateApiKey(ownKey.secretKey)).not.toBeNull();
+  } finally {
+    store.close();
+  }
+});

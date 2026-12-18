@@ -250,7 +250,7 @@ interface ParsedDfRow {
 const toStorageVolumeInput = (row: ParsedDfRow): StorageVolumeInput => {
   const totalBytes = Math.max(0, Math.trunc(row.totalBlocks) * 1024);
   const rawUsed = Math.max(0, Math.trunc(row.usedBlocks) * 1024);
-  const usedBytes = totalBytes > 0 ? Math.min(rawUsed, totalBytes) : rawUsed;
+  const usedBytes = Math.min(rawUsed, totalBytes);
   const availableBytes = Math.max(0, Math.trunc(row.availBlocks) * 1024);
   const fallbackFs = row.deviceName.startsWith('/') ? '' : row.deviceName;
   return {

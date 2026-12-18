@@ -6,7 +6,7 @@ import { handleAuthStoreError } from '#lib/server/forge/http';
 export const DELETE: RequestHandler = ({ locals, params }) => {
   const auth = requireSessionOrApiKey(locals, {
     scopes: ['admin'],
-    roles: ['admin', 'operator', 'viewer'],
+    roles: ['admin', 'operator'],
   });
   if (!auth.ok) return auth.response;
 

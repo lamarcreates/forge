@@ -167,6 +167,19 @@ describe('parseProcMounts & parseDfPosixOutput', () => {
     expect(volumes[2]?.usedBytes).toBe(500000 * 1024);
     expect(volumes[2]?.totalBytes).toBe(500000 * 1024);
   });
+
+  test('clamps usedBytes to 0 when root mount reports totalBlocks === 0 and usedBlocks > 0', () => {
+    const dfOutput = [
+      'Filesystem     1024-blocks     Used  Available Capacity Mounted on',
+      'overlay                  0     4096          0     100% /',
+    ].join('\n');
+
+    const volumes = parseDfPosixOutput(dfOutput);
+    expect(volumes).toHaveLength(1);
+    expect(volumes[0]?.mountPoint).toBe('/');
+    expect(volumes[0]?.totalBytes).toBe(0);
+    expect(volumes[0]?.usedBytes).toBe(0);
+  });
 });
 
 describe('detectInstalledHarnesses', () => {

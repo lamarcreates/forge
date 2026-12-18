@@ -331,4 +331,148 @@ describe('Forge distributed job queue & atomic leasing', () => {
       store.close();
     }
   });
+
+  test('claimJob preserves strict FIFO insertion order (rowid ASC) for equal-priority jobs enqueued in the same millisecond', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const sameMs = Date.parse('2026-12-18T12:00:00.000Z');
+      registerMachine(store, 'fifo-box', { maxConcurrency: 25 }, sameMs);
+
+      const enqueuedIds: string[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const job = store.enqueueJob({ title: `Same-ms Job ${i}`, type: 'noop', priority: 50 }, 'admin', sameMs);
+        enqueuedIds.push(job.id);
+      }
+
+      const claimedIds: string[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const claimed = store.claimJob({ machineId: 'fifo-box', workerId: `w-${i}` }, sameMs);
+        expect(claimed).not.toBeNull();
+        claimedIds.push(claimed!.id);
+      }
+
+      expect(claimedIds).toEqual(enqueuedIds);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('listWorkloads, getWorkload, and cancelJob reclaim expired leases consistently', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      registerMachine(store, 'reclaim-box', { maxConcurrency: 4 }, nowMs);
+
+      // 1. Expired retryable lease is reclaimed by listWorkloads
+      const jList = store.enqueueJob(
+        { title: 'Expire ListWL', type: 'echo', priority: 50, maxRetries: 2 },
+        'admin',
+        nowMs,
+      );
+      const claimedList = store.claimJob({ machineId: 'reclaim-box', workerId: 'w1', leaseSeconds: 10 }, nowMs);
+      expect(claimedList?.id).toBe(jList.id);
+      const listRes = store.listWorkloads({ machine: 'reclaim-box' }, nowMs + 15_000);
+      const listWl = listRes.workloads.find((w) => w.id === `job-${jList.id}`);
+      expect(listWl?.status).toBe('queued');
+      expect(store.getJobDetail(jList.id, nowMs + 15_000).job.status).toBe('queued');
+
+      // 2. Expired dead-lettered lease is reclaimed by getWorkload
+      const jGet = store.enqueueJob(
+        { title: 'Expire GetWL', type: 'echo', priority: 60, maxRetries: 1 },
+        'admin',
+        nowMs + 20_000,
+      );
+      const claimedGet = store.claimJob({ machineId: 'reclaim-box', workerId: 'w1', leaseSeconds: 10 }, nowMs + 20_000);
+      expect(claimedGet?.id).toBe(jGet.id);
+      const getWl = store.getWorkload(`job-${jGet.id}`, nowMs + 35_000);
+      expect(getWl.status).toBe('failed');
+      expect(store.getJobDetail(jGet.id, nowMs + 35_000).job.status).toBe('dead_letter');
+
+      // 3. Expired dead-lettered lease is reclaimed by cancelJob -> 409 INVALID_STATE
+      const jCancel = store.enqueueJob(
+        { title: 'Expire Cancel', type: 'echo', priority: 70, maxRetries: 1 },
+        'admin',
+        nowMs + 40_000,
+      );
+      const claimedCancel = store.claimJob(
+        { machineId: 'reclaim-box', workerId: 'w1', leaseSeconds: 10 },
+        nowMs + 40_000,
+      );
+      expect(claimedCancel?.id).toBe(jCancel.id);
+      let cancelErr: unknown;
+      try {
+        store.cancelJob(jCancel.id, 'too late', 'admin', nowMs + 55_000);
+      } catch (err) {
+        cancelErr = err;
+      }
+      expect(cancelErr).toBeInstanceOf(ForgeStoreError);
+      expect((cancelErr as ForgeStoreError).status).toBe(409);
+      expect((cancelErr as ForgeStoreError).code).toBe('INVALID_STATE');
+      expect(store.getJobDetail(jCancel.id, nowMs + 55_000).job.status).toBe('dead_letter');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('requeueing via lease expiry or retryable fail clears stale progress before next attempt', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      registerMachine(store, 'progress-box', { maxConcurrency: 4 }, nowMs);
+
+      // A. Lease expiry requeue resets progress
+      const jExpire = store.enqueueJob({ title: 'Expire Progress', type: 'echo', maxRetries: 2 }, 'admin', nowMs);
+      const c1 = store.claimJob({ machineId: 'progress-box', workerId: 'w1', leaseSeconds: 10 }, nowMs)!;
+      expect(c1.progressPercent).toBe(0);
+      expect(c1.progressMessage).toBeNull();
+      store.heartbeatJob(
+        jExpire.id,
+        { leaseToken: c1.leaseToken, progressPercent: 80, progressMessage: 'Almost done on attempt 1' },
+        nowMs + 2_000,
+      );
+
+      // Reclaim after lease expiry (2_000 + 60_000 default lease in heartbeatJob)
+      const afterExpire = store.getJobDetail(jExpire.id, nowMs + 70_000).job;
+      expect(afterExpire.status).toBe('queued');
+      expect(afterExpire.progressPercent).toBeNull();
+      expect(afterExpire.progressMessage).toBeNull();
+      expect(store.getWorkload(`job-${jExpire.id}`, nowMs + 70_000).progressPercent).toBe(0);
+
+      const c2 = store.claimJob({ machineId: 'progress-box', workerId: 'w2', leaseSeconds: 30 }, nowMs + 71_000)!;
+      expect(c2.id).toBe(jExpire.id);
+      expect(c2.attempts).toBe(2);
+      expect(c2.progressPercent).toBe(0);
+      expect(c2.progressMessage).toBeNull();
+      expect(store.getWorkload(`job-${jExpire.id}`, nowMs + 71_000).progressPercent).toBe(0);
+
+      // B. Retryable failJob requeue resets progress
+      const jFail = store.enqueueJob({ title: 'Fail Progress', type: 'echo', maxRetries: 2 }, 'admin', nowMs + 80_000);
+      const f1 = store.claimJob({ machineId: 'progress-box', workerId: 'w1', leaseSeconds: 30 }, nowMs + 80_000)!;
+      store.heartbeatJob(
+        jFail.id,
+        { leaseToken: f1.leaseToken, progressPercent: 65, progressMessage: 'Mid-flight' },
+        nowMs + 81_000,
+      );
+      const failedRequeued = store.failJob(
+        jFail.id,
+        { leaseToken: f1.leaseToken, errorMessage: 'transient hiccup', retryable: true },
+        nowMs + 82_000,
+      );
+      expect(failedRequeued.status).toBe('queued');
+      expect(failedRequeued.progressPercent).toBeNull();
+      expect(failedRequeued.progressMessage).toBeNull();
+      expect(store.getWorkload(`job-${jFail.id}`, nowMs + 82_000).progressPercent).toBe(0);
+
+      const f2 = store.claimJob({ machineId: 'progress-box', workerId: 'w2', leaseSeconds: 30 }, nowMs + 90_000)!;
+      expect(f2.id).toBe(jFail.id);
+      expect(f2.progressPercent).toBe(0);
+      expect(f2.progressMessage).toBeNull();
+      expect(store.getWorkload(`job-${jFail.id}`, nowMs + 90_000).progressPercent).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
 });

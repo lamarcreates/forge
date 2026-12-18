@@ -64,6 +64,24 @@
 
   const windowSourceLabel = (win: SubscriptionWindowView): string =>
     win.source === 'override' ? 'Live snapshot' : 'Token events';
+
+  const statusSeverity = (status: SubscriptionWindowView['status']): number => {
+    switch (status) {
+      case 'exhausted':
+        return 3;
+      case 'critical':
+        return 2;
+      case 'warning':
+        return 1;
+      case 'healthy':
+        return 0;
+    }
+  };
+
+  const worstSubscriptionStatus = (sub: SubscriptionView): SubscriptionWindowView['status'] =>
+    sub.secondaryWindow && statusSeverity(sub.secondaryWindow.status) > statusSeverity(sub.primaryWindow.status)
+      ? sub.secondaryWindow.status
+      : sub.primaryWindow.status;
 </script>
 
 <div class="forge-panel">
@@ -131,7 +149,7 @@
                 {sub.provider} · {sub.harness}{#if sub.accountLabel}{' · '}{sub.accountLabel}{/if}
               </div>
             </div>
-            <StatusBadge status={sub.primaryWindow.status} dot />
+            <StatusBadge status={worstSubscriptionStatus(sub)} dot />
           </div>
 
           <div class="forge-sub-window">
