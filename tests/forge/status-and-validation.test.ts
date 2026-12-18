@@ -7,6 +7,7 @@ import {
   DEFAULT_STORAGE_WARN_PERCENT,
   MAX_JOB_PAYLOAD_BYTES,
   MAX_LOG_TAIL_BYTES,
+  safeTraceUrl,
   safeWebUrl,
 } from '../../src/lib/shared/forge';
 import { getForgeConfig } from '../../src/lib/server/forge/runtime';
@@ -23,6 +24,7 @@ import {
   validateJobCreateBody,
   validateSubscriptionCreateBody,
   validateWorkloadCreateBody,
+  validateWorkloadPatchBody,
 } from '../../src/lib/server/forge/validation';
 
 const defaultConfig = {
@@ -319,6 +321,63 @@ describe('Forge validation & runtime config', () => {
     expect(safeWebUrl('/relative/path')).toBeNull();
     expect(safeWebUrl('')).toBeNull();
     expect(safeWebUrl(`https://example.com/${'a'.repeat(2100)}`)).toBeNull();
+  });
+
+  test('safeTraceUrl allows http/https and safe root-relative paths while rejecting open redirects and unsafe schemes', () => {
+    expect(safeTraceUrl('https://forge.example.com/traces/123?tab=logs')).toBe(
+      'https://forge.example.com/traces/123?tab=logs',
+    );
+    expect(safeTraceUrl('http://127.0.0.1:8787/activity')).toBe('http://127.0.0.1:8787/activity');
+    expect(safeTraceUrl('/tokens?range=7d')).toBe('/tokens?range=7d');
+    expect(safeTraceUrl('/machines/box-1#metrics')).toBe('/machines/box-1#metrics');
+    expect(safeTraceUrl('/')).toBe('/');
+
+    expect(safeTraceUrl('//evil.com/phish')).toBeNull();
+    expect(safeTraceUrl('///evil.com/phish')).toBeNull();
+    expect(safeTraceUrl('/\\evil.com/phish')).toBeNull();
+    expect(safeTraceUrl('/foo/..//evil.com')).toBeNull();
+    expect(safeTraceUrl('javascript:alert(1)')).toBeNull();
+    expect(safeTraceUrl('JAVASCRIPT:fetch("https://evil.test")')).toBeNull();
+    expect(safeTraceUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeTraceUrl('vbscript:msgbox(1)')).toBeNull();
+    expect(safeTraceUrl('file:///etc/passwd')).toBeNull();
+    expect(safeTraceUrl('ftp://files.example.com/a')).toBeNull();
+    expect(safeTraceUrl('relative/no-slash')).toBeNull();
+    expect(safeTraceUrl('/tokens?a=1 b=2')).toBeNull();
+    expect(safeTraceUrl('/tokens\nfoo')).toBeNull();
+    expect(safeTraceUrl('/tokens\tfoo')).toBeNull();
+    expect(safeTraceUrl('https://user:pass@example.com/path')).toBeNull();
+    expect(safeTraceUrl('')).toBeNull();
+    expect(safeTraceUrl(`/${'a'.repeat(2100)}`)).toBeNull();
+
+    const created = validateWorkloadCreateBody({
+      machineId: 'm1',
+      title: 'Internal Trace Link',
+      traceUrl: '/tokens?range=7d',
+    });
+    expect(created.traceUrl).toBe('/tokens?range=7d');
+
+    const patched = validateWorkloadPatchBody({
+      traceUrl: '/machines/m1?window=24h',
+    });
+    expect(patched.traceUrl).toBe('/machines/m1?window=24h');
+
+    for (const bad of [
+      '//evil.com/x',
+      '/\\evil.com/x',
+      'javascript:alert(1)',
+      'data:text/html,<svg>',
+      'relative/path',
+    ]) {
+      expect(() =>
+        validateWorkloadCreateBody({
+          machineId: 'm1',
+          title: 'Bad Trace',
+          traceUrl: bad,
+        }),
+      ).toThrow(ForgeStoreError);
+      expect(() => validateWorkloadPatchBody({ traceUrl: bad })).toThrow(ForgeStoreError);
+    }
   });
 
   test('capLogTail preserves newest <= 64 KB UTF-8 bytes without splitting multibyte chars or surrogate pairs', () => {

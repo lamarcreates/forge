@@ -45,14 +45,18 @@ const start = Command.make(
     machineId: optionalString('machine-id').pipe(
       Flag.withDescription('Machine ID to register (or FORGE_MACHINE_ID, else local device ID).'),
     ),
-    displayName: optionalString('display-name').pipe(Flag.withDescription('Human-friendly machine display name.')),
+    displayName: optionalString('display-name').pipe(
+      Flag.withAlias('name'),
+      Flag.withDescription('Human-friendly machine display name (alias: --name).'),
+    ),
     tags: Flag.String('tags').pipe(
       Flag.atLeast(0),
       Flag.withDescription('Comma-separated or repeated machine tags (e.g. --tags gpu,linux).'),
     ),
     maxConcurrency: Flag.Int('max-concurrency').pipe(
       Flag.optional,
-      Flag.withDescription('Maximum concurrent Forge jobs allowed on this machine (1–1024).'),
+      Flag.withAlias('slots'),
+      Flag.withDescription('Maximum concurrent Forge jobs allowed on this machine, 1–1024 (alias: --slots).'),
     ),
     interval: Flag.Int('interval').pipe(
       Flag.withDefault(15),
@@ -63,7 +67,8 @@ const start = Command.make(
       Flag.withDescription('CPU delta sampling window in milliseconds (50–5000).'),
     ),
     storage: truth('storage', true).pipe(
-      Flag.withDescription('Report mounted disk volumes (use --no-storage to omit).'),
+      Flag.withAlias('include-storage'),
+      Flag.withDescription('Report mounted disk volumes (alias: --include-storage; use --no-storage to omit).'),
     ),
     workloads: truth('workloads', true).pipe(
       Flag.withDescription('Report detected coding-agent processes (use --no-workloads to omit).'),

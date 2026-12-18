@@ -286,13 +286,18 @@ const report = Command.make(
     harness: Flag.String('harness').pipe(Flag.withDescription('Harness ID (e.g. claude, codex, cursor, antigravity).')),
     plan: optionalString('plan').pipe(Flag.withDescription('Optional plan name to set/create.')),
     account: optionalString('account').pipe(Flag.withDescription('Optional account label to match.')),
-    primaryUsed: Flag.Finite('primary-used').pipe(Flag.withDescription('Current primary window usage (>= 0).')),
+    primaryUsed: Flag.Finite('primary-used').pipe(
+      Flag.withAlias('used'),
+      Flag.withDescription('Current primary window usage >= 0 (alias: --used).'),
+    ),
     primaryLimit: Flag.Finite('primary-limit').pipe(
       Flag.optional,
-      Flag.withDescription('Optional primary window quota limit (> 0).'),
+      Flag.withAlias('limit'),
+      Flag.withDescription('Optional primary window quota limit > 0 (alias: --limit).'),
     ),
     primaryResetAt: optionalString('primary-reset-at').pipe(
-      Flag.withDescription('Optional ISO-8601 primary window reset timestamp.'),
+      Flag.withAlias('reset-at'),
+      Flag.withDescription('Optional ISO-8601 primary window reset timestamp (alias: --reset-at).'),
     ),
     secondaryUsed: Flag.Finite('secondary-used').pipe(
       Flag.optional,

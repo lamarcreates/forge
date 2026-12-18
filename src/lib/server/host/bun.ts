@@ -25,12 +25,14 @@ export const handleHubRequest = async ({ request, locals }: RequestEvent) => {
 
 export const handleHealthRequest = (event: RequestEvent) => handleForgeHealthRequest(event);
 
-// Seed an optional FORGE_ADMIN_* user idempotently on startup without starting
-// the heavy accounting hub unless a trace source is configured.
+// Seed an optional FORGE_ADMIN_* user idempotently on startup and ensure the
+// collector pairing secret exists on disk without starting the heavy
+// accounting hub unless a trace source is configured.
 export const startHub = async () => {
   await getAuthStore().ensureEnvAdmin();
+  const { ensurePairingSecret, startRpcServer } = await import('../rpc/server');
+  await ensurePairingSecret();
   if (!(process.env.FORGE_TRACES_URL ?? process.env.TOKEN_TRACKER_TRACES_URL)?.trim()) return;
-  const { startRpcServer } = await import('../rpc/server');
   await startRpcServer();
 };
 

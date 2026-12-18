@@ -105,6 +105,35 @@ export const safeWebUrl = (value: unknown): string | null => {
   return parsed.toString();
 };
 
+/**
+ * Validates and normalizes a workload trace URL.
+ * Allows external `http:` / `https:` URLs (via `safeWebUrl`) as well as safe
+ * root-relative internal Forge paths such as `/tokens?range=7d`.
+ * Rejects protocol-relative URLs (`//...`), backslashes, whitespace, control characters,
+ * and unsafe schemes (`javascript:`, `data:`, `vbscript:`, `file:`, etc.).
+ */
+export const safeTraceUrl = (value: unknown): string | null => {
+  const external = safeWebUrl(value);
+  if (external !== null) return external;
+  if (typeof value !== 'string') return null;
+  if (hasControlChars(value)) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_WEB_URL_LENGTH) return null;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  if (trimmed.includes('\\') || /\s/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, 'http://forge.local');
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== 'http://forge.local') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  if (!normalized.startsWith('/') || normalized.startsWith('//')) return null;
+  return normalized;
+};
+
 export interface ForgeStatusConfig {
   readonly heartbeatStaleSeconds: number;
   readonly heartbeatOfflineSeconds: number;

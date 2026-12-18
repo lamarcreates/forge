@@ -1045,4 +1045,239 @@ describe('Forge CLI M5 integration', () => {
     expect(stdout).toContain('"jobId":"daemon-ok-job"');
     expect(stdout).toContain('"outcome":"completed"');
   }, 30_000);
+
+  test('forge agent start supports ergonomic --name, --slots, --include-storage aliases and --no-storage', async () => {
+    const { baseUrl, adminKey } = await startTestForgeServer();
+
+    const aliasRun = await runCli([
+      'agent',
+      'start',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--machine-id',
+      'agent-alias-1',
+      '--name',
+      'Alias Agent Box',
+      '--tags',
+      'linux,alias',
+      '--slots',
+      '4',
+      '--include-storage',
+      '--sample-ms',
+      '50',
+      '--once',
+      '--json',
+    ]);
+    expect(aliasRun.code, aliasRun.stderr).toBe(0);
+    const aliasPayload = JSON.parse(aliasRun.stdout) as {
+      machine: { id: string; displayName: string; maxConcurrency: number; tags: string[] };
+    };
+    expect(aliasPayload.machine.id).toBe('agent-alias-1');
+    expect(aliasPayload.machine.displayName).toBe('Alias Agent Box');
+    expect(aliasPayload.machine.maxConcurrency).toBe(4);
+    expect(aliasPayload.machine.tags).toEqual(['linux', 'alias']);
+
+    const store = getForgeStore();
+    expect(store.listStorage({ machine: 'agent-alias-1' }).summary.volumeCount).toBeGreaterThanOrEqual(1);
+
+    // --no-storage must still omit storage volumes
+    const noStorageRun = await runCli([
+      'agent',
+      'start',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--machine-id',
+      'agent-no-storage',
+      '--name',
+      'No Storage Box',
+      '--no-storage',
+      '--sample-ms',
+      '50',
+      '--once',
+      '--json',
+    ]);
+    expect(noStorageRun.code, noStorageRun.stderr).toBe(0);
+    expect(store.listStorage({ machine: 'agent-no-storage' }).summary.volumeCount).toBe(0);
+
+    // Out-of-bounds --slots 0 rejected cleanly
+    const badSlots = await runCli([
+      'agent',
+      'start',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--slots',
+      '0',
+      '--once',
+    ]);
+    expect(badSlots.code).toBe(1);
+    expect(badSlots.stdout).toBe('');
+    expect(badSlots.stderr).toContain('between 1 and 1024');
+  }, 20_000);
+
+  test('forge worker start --once auto-registers unregistered machine on 404 and fails clearly if key lacks telemetry:write', async () => {
+    const { baseUrl, workerKey } = await startTestForgeServer();
+    const authStore = getAuthStore();
+    const workerOnlyKey = authStore.createApiKey({
+      name: 'Jobs Worker Only Key',
+      scopes: ['jobs:worker'],
+    }).secretKey;
+
+    const submit = await runCli([
+      'queue',
+      'submit',
+      '--url',
+      baseUrl,
+      '--api-key',
+      workerKey,
+      '--title',
+      'Auto-Reg Echo Job',
+      '--type',
+      'echo',
+      '--tags',
+      'auto-reg',
+      '--harness',
+      'claude',
+      '--payload',
+      '{"bootstrapped":true}',
+      '--json',
+    ]);
+    expect(submit.code, submit.stderr).toBe(0);
+
+    // Worker runs directly on fresh unregistered machine -> auto-registers via /api/agent/heartbeat and completes job!
+    const workerRun = await runCli([
+      'worker',
+      'start',
+      '--url',
+      baseUrl,
+      '--api-key',
+      workerKey,
+      '--machine-id',
+      'auto-reg-worker-1',
+      '--tags',
+      'linux,auto-reg',
+      '--harnesses',
+      'claude',
+      '--once',
+      '--json',
+    ]);
+    expect(workerRun.code, workerRun.stderr).toBe(0);
+    const workerRes = JSON.parse(workerRun.stdout) as {
+      claimed: boolean;
+      outcome: string;
+      job: { status: string; result: { payload: { bootstrapped: boolean } } };
+    };
+    expect(workerRes.claimed).toBe(true);
+    expect(workerRes.outcome).toBe('completed');
+    expect(workerRes.job.status).toBe('completed');
+    expect(workerRes.job.result.payload).toEqual({ bootstrapped: true });
+
+    const store = getForgeStore();
+    const machineDetail = store.getMachineDetail('auto-reg-worker-1', '1h');
+    expect(machineDetail.machine.id).toBe('auto-reg-worker-1');
+    expect(machineDetail.machine.tags).toEqual(['linux', 'auto-reg']);
+    expect(machineDetail.machine.harnesses).toContain('claude');
+
+    // Without telemetry:write scope, auto-registration fails with actionable error mentioning forge agent start
+    const unregFail = await runCli([
+      'worker',
+      'start',
+      '--url',
+      baseUrl,
+      '--api-key',
+      workerOnlyKey,
+      '--machine-id',
+      'unregistered-no-scope-box',
+      '--once',
+      '--json',
+    ]);
+    expect(unregFail.code).toBe(1);
+    expect(unregFail.stdout).toBe('');
+    expect(unregFail.stderr).toContain('Machine "unregistered-no-scope-box" is not registered on the Forge server');
+    expect(unregFail.stderr).toContain('INSUFFICIENT_SCOPE');
+    expect(unregFail.stderr).toContain('forge agent start');
+  }, 20_000);
+
+  test('forge subs report supports ergonomic --used, --limit, and --reset-at aliases', async () => {
+    const { baseUrl, adminKey } = await startTestForgeServer();
+
+    const added = await runCli([
+      'subs',
+      'add',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--provider',
+      'anthropic',
+      '--plan',
+      'Claude Max Alias Test',
+      '--harness',
+      'claude',
+      '--cycle',
+      'rolling_5h',
+      '--unit',
+      'percent',
+      '--limit',
+      '100',
+      '--price',
+      '200',
+      '--json',
+    ]);
+    expect(added.code, added.stderr).toBe(0);
+
+    const resetAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    const reported = await runCli([
+      'subs',
+      'report',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--provider',
+      'anthropic',
+      '--harness',
+      'claude',
+      '--used',
+      '62',
+      '--limit',
+      '100',
+      '--reset-at',
+      resetAt,
+      '--json',
+    ]);
+    expect(reported.code, reported.stderr).toBe(0);
+    const payload = JSON.parse(reported.stdout) as {
+      updatedCount: number;
+      subscriptions: Array<{ primaryWindow: { used: number; limit: number; resetAt: string } }>;
+    };
+    expect(payload.updatedCount).toBe(1);
+    expect(payload.subscriptions[0]?.primaryWindow.used).toBe(62);
+    expect(payload.subscriptions[0]?.primaryWindow.limit).toBe(100);
+    expect(payload.subscriptions[0]?.primaryWindow.resetAt).toBe(resetAt);
+
+    // Passing both --primary-used and --used must fail cleanly
+    const conflict = await runCli([
+      'subs',
+      'report',
+      '--url',
+      baseUrl,
+      '--api-key',
+      adminKey,
+      '--provider',
+      'anthropic',
+      '--harness',
+      'claude',
+      '--primary-used',
+      '10',
+      '--used',
+      '20',
+    ]);
+    expect(conflict.code).toBe(1);
+  }, 20_000);
 });

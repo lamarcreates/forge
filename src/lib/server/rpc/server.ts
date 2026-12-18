@@ -79,34 +79,41 @@ const fileViewHints = (directory: string): ViewHints => {
   };
 };
 
+export const ensurePairingSecret = async (
+  options: Pick<ServerOptions, 'dataDirectory' | 'pairingSecret'> = {},
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ readonly directory: string; readonly pairingSecret: string }> => {
+  const directory = dataDirectory(options, env);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  let pairingSecret = options.pairingSecret ?? env.FORGE_PAIRING_SECRET ?? env.TOKEN_TRACKER_PAIRING_SECRET;
+  if (!pairingSecret) {
+    const secretPath = join(directory, 'pairing-secret');
+    try {
+      pairingSecret = (await readFile(secretPath, 'utf8')).trim();
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+    if (!pairingSecret) {
+      pairingSecret = randomBytes(32).toString('base64url');
+      try {
+        await writeFile(secretPath, `${pairingSecret}\n`, { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'EEXIST')
+          pairingSecret = (await readFile(secretPath, 'utf8')).trim();
+        else throw error;
+      }
+    }
+  }
+  if (pairingSecret.length < 16) throw new Error('Pairing secret must be at least 16 characters.');
+  return { directory, pairingSecret };
+};
+
 // A self-hosted hub keeps its database, pairing secret, and pricing state in a
 // private data directory.
 const hubFiles = (options: ServerOptions) =>
   Effect.tryPromise({
     try: async () => {
-      const directory = dataDirectory(options);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      let pairingSecret =
-        options.pairingSecret ?? process.env.FORGE_PAIRING_SECRET ?? process.env.TOKEN_TRACKER_PAIRING_SECRET;
-      if (!pairingSecret) {
-        const secretPath = join(directory, 'pairing-secret');
-        try {
-          pairingSecret = (await readFile(secretPath, 'utf8')).trim();
-        } catch (error) {
-          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-        }
-        if (!pairingSecret) {
-          pairingSecret = randomBytes(32).toString('base64url');
-          try {
-            await writeFile(secretPath, `${pairingSecret}\n`, { flag: 'wx', mode: 0o600 });
-          } catch (error) {
-            if (error instanceof Error && 'code' in error && error.code === 'EEXIST')
-              pairingSecret = (await readFile(secretPath, 'utf8')).trim();
-            else throw error;
-          }
-        }
-      }
-      if (pairingSecret.length < 16) throw new Error('Pairing secret must be at least 16 characters.');
+      const { directory, pairingSecret } = await ensurePairingSecret(options);
       return { databasePath: join(directory, 'usage.sqlite'), pairingSecret };
     },
     catch: () =>

@@ -11,6 +11,7 @@ import {
   WORKLOAD_KINDS,
   WORKLOAD_SORTS,
   WORKLOAD_STATUSES,
+  safeTraceUrl,
   safeWebUrl,
   type ForgeJobClaimInput,
   type ForgeJobCompleteInput,
@@ -247,6 +248,18 @@ export const validateOptionalSafeWebUrl = (value: unknown, field: string): strin
   return normalized;
 };
 
+export const validateOptionalSafeTraceUrl = (value: unknown, field: string): string | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const normalized = safeTraceUrl(value);
+  if (!normalized) {
+    invalid(
+      `${field} must be a valid http:// or https:// URL or root-relative /path without credentials or control characters.`,
+    );
+  }
+  return normalized;
+};
+
 /**
  * Truncates `logTail` to the newest `<= maxBytes` UTF-8 bytes without splitting
  * multi-byte UTF-8 characters or UTF-16 surrogate pairs.
@@ -355,7 +368,7 @@ export const validateWorkloadInput = (raw: unknown, fieldPrefix = 'workload'): W
     raw.pid === undefined ? undefined : raw.pid === null ? null : validateNonNegativeInt(raw.pid, `${fieldPrefix}.pid`);
   const command = validateOptionalNullableString(raw.command, `${fieldPrefix}.command`, 1024);
   const project = validateOptionalNullableString(raw.project, `${fieldPrefix}.project`, 512);
-  const traceUrl = validateOptionalSafeWebUrl(raw.traceUrl, `${fieldPrefix}.traceUrl`);
+  const traceUrl = validateOptionalSafeTraceUrl(raw.traceUrl, `${fieldPrefix}.traceUrl`);
   const t3ThreadId = validateOptionalNullableString(raw.t3ThreadId, `${fieldPrefix}.t3ThreadId`, 256);
   const t3ThreadUrl = validateOptionalSafeWebUrl(raw.t3ThreadUrl, `${fieldPrefix}.t3ThreadUrl`);
   let metadata: Record<string, unknown> | undefined;
@@ -430,7 +443,7 @@ export const validateWorkloadPatchBody = (body: JsonObject): WorkloadPatchInput 
   const pid = body.pid === undefined ? undefined : body.pid === null ? null : validateNonNegativeInt(body.pid, 'pid');
   const command = validateOptionalNullableString(body.command, 'command', 1024);
   const project = validateOptionalNullableString(body.project, 'project', 512);
-  const traceUrl = validateOptionalSafeWebUrl(body.traceUrl, 'traceUrl');
+  const traceUrl = validateOptionalSafeTraceUrl(body.traceUrl, 'traceUrl');
   const t3ThreadId = validateOptionalNullableString(body.t3ThreadId, 't3ThreadId', 256);
   const t3ThreadUrl = validateOptionalSafeWebUrl(body.t3ThreadUrl, 't3ThreadUrl');
   let metadata: Record<string, unknown> | undefined;

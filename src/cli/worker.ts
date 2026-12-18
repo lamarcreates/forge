@@ -1,7 +1,7 @@
 import { hostname } from 'node:os';
 import { Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
-import type { ClaimedForgeJob, ForgeJob } from '../lib/shared/forge';
+import type { ClaimedForgeJob, ForgeJob, HeartbeatResponse, MachineHeartbeatInput } from '../lib/shared/forge';
 import {
   ForgeCliApiError,
   forgeConnectionFlags,
@@ -18,7 +18,7 @@ import {
 } from './api-client';
 import { CliFailure, readConnection } from './state';
 import { syncOnce } from './sync';
-import { detectInstalledHarnesses } from './system-metrics';
+import { collectSystemTelemetry, detectInstalledHarnesses } from './system-metrics';
 
 export const SUPPORTED_WORKER_JOB_TYPES = ['noop', 'echo', 'token-sync'] as const;
 export type SupportedWorkerJobType = (typeof SUPPORTED_WORKER_JOB_TYPES)[number];
@@ -384,22 +384,46 @@ const start = Command.make(
       } satisfies WorkerOutcome;
     });
 
+    const claimNextJob = () =>
+      forgeFetch<{ job: ClaimedForgeJob | null }>({
+        baseUrl,
+        apiKey,
+        path: '/api/jobs/claim',
+        method: 'POST',
+        body: {
+          machineId,
+          workerId,
+          leaseSeconds: options.leaseSeconds,
+          ...(tags.length > 0 ? { tags } : {}),
+          ...(harnesses.length > 0 ? { harnesses } : {}),
+        },
+      });
+
+    const registerWorkerMachine = async (): Promise<void> => {
+      const telemetry = await collectSystemTelemetry({
+        machineId,
+        ...(tags.length > 0 ? { tags } : {}),
+        sampleMs: 50,
+        includeStorage: false,
+        includeWorkloads: false,
+      });
+      const registrationPayload: MachineHeartbeatInput = {
+        ...telemetry.heartbeat,
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(harnesses.length > 0 ? { harnesses } : {}),
+      };
+      await forgeFetch<HeartbeatResponse>({
+        baseUrl,
+        apiKey,
+        path: '/api/agent/heartbeat',
+        method: 'POST',
+        body: registrationPayload,
+      });
+    };
+
     const runCycle = Effect.fn('cli.worker.runCycle')(function* () {
-      const claimAttempt = yield* Effect.tryPromise({
-        try: () =>
-          forgeFetch<{ job: ClaimedForgeJob | null }>({
-            baseUrl,
-            apiKey,
-            path: '/api/jobs/claim',
-            method: 'POST',
-            body: {
-              machineId,
-              workerId,
-              leaseSeconds: options.leaseSeconds,
-              ...(tags.length > 0 ? { tags } : {}),
-              ...(harnesses.length > 0 ? { harnesses } : {}),
-            },
-          }),
+      let claimAttempt = yield* Effect.tryPromise({
+        try: () => claimNextJob(),
         catch: (error) => error,
       }).pipe(
         Effect.match({
@@ -407,6 +431,41 @@ const start = Command.make(
           onFailure: (error) => ({ kind: 'err' as const, error }),
         }),
       );
+
+      if (
+        claimAttempt.kind === 'err' &&
+        claimAttempt.error instanceof ForgeCliApiError &&
+        claimAttempt.error.status === 404
+      ) {
+        const regResult = yield* Effect.tryPromise({
+          try: () => registerWorkerMachine(),
+          catch: (error) => error,
+        }).pipe(
+          Effect.match({
+            onSuccess: () => ({ ok: true as const }),
+            onFailure: (error) => ({ ok: false as const, error }),
+          }),
+        );
+
+        if (!regResult.ok) {
+          const detail = toCliFailure(regResult.error).message;
+          return yield* Effect.fail(
+            new CliFailure({
+              message: `Machine "${machineId}" is not registered on the Forge server and automatic registration failed (${detail}). Run \`forge agent start\` first.`,
+            }),
+          );
+        }
+
+        claimAttempt = yield* Effect.tryPromise({
+          try: () => claimNextJob(),
+          catch: (error) => error,
+        }).pipe(
+          Effect.match({
+            onSuccess: (res) => ({ kind: 'ok' as const, job: res.job }),
+            onFailure: (error) => ({ kind: 'err' as const, error }),
+          }),
+        );
+      }
 
       if (claimAttempt.kind === 'err') {
         const err = claimAttempt.error;

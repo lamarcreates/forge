@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatLiveDuration, formatPercent, formatTimestamp, thresholdTone } from '#lib/client/forge-format';
-  import { safeWebUrl, type Workload } from '#lib/shared/forge';
+  import { safeTraceUrl, safeWebUrl, type Workload } from '#lib/shared/forge';
   import MeterBar from './MeterBar.svelte';
   import StatusBadge from './StatusBadge.svelte';
 
@@ -21,7 +21,8 @@
     return () => clearInterval(timer);
   });
 
-  const safeTraceUrl = $derived(workload ? safeWebUrl(workload.traceUrl) : null);
+  const traceHref = $derived(workload ? safeTraceUrl(workload.traceUrl) : null);
+  const isExternalTrace = $derived(traceHref !== null && !traceHref.startsWith('/'));
   const safeT3Url = $derived(workload ? safeWebUrl(workload.t3ThreadUrl) : null);
   const metadataEntries = $derived(workload ? Object.entries(workload.metadata) : []);
 
@@ -144,17 +145,21 @@
           </div>
         {/if}
 
-        {#if workload.jobId || safeTraceUrl || safeT3Url}
+        {#if workload.jobId || traceHref || safeT3Url}
           <div class="forge-inline-actions">
             {#if workload.jobId}
               <a class="forge-btn compact" href={`/queue?job=${encodeURIComponent(workload.jobId)}`}>
                 View Forge Job →
               </a>
             {/if}
-            {#if safeTraceUrl}
-              <a class="forge-btn compact primary" href={safeTraceUrl} target="_blank" rel="noopener noreferrer">
-                Open Trace ↗
-              </a>
+            {#if traceHref}
+              {#if isExternalTrace}
+                <a class="forge-btn compact primary" href={traceHref} target="_blank" rel="noopener noreferrer">
+                  Open Trace ↗
+                </a>
+              {:else}
+                <a class="forge-btn compact primary" href={traceHref}>Open Trace →</a>
+              {/if}
             {/if}
             {#if safeT3Url}
               <a class="forge-btn compact" href={safeT3Url} target="_blank" rel="noopener noreferrer">
