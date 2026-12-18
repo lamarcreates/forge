@@ -683,7 +683,7 @@ const resolveConfig = (overrides?: Partial<ForgeStatusConfig>): ForgeStatusConfi
     storageWarnPercent,
     overrides?.storageCritPercent ?? DEFAULT_STORAGE_CRIT_PERCENT,
   );
-  const jobLeaseSeconds = Math.min(600, Math.max(10, overrides?.jobLeaseSeconds ?? DEFAULT_JOB_LEASE_SECONDS));
+  const jobLeaseSeconds = Math.min(600, Math.max(1, overrides?.jobLeaseSeconds ?? DEFAULT_JOB_LEASE_SECONDS));
   return {
     heartbeatStaleSeconds,
     heartbeatOfflineSeconds,

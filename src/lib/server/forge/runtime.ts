@@ -41,7 +41,7 @@ export const getForgeConfig = (env: NodeJS.ProcessEnv = process.env): ForgeStatu
   const rawCrit = parseBoundedIntEnv(env.FORGE_STORAGE_CRIT_PERCENT, DEFAULT_STORAGE_CRIT_PERCENT, 1, 100);
   const storageCritPercent = Math.max(storageWarnPercent, rawCrit);
 
-  const jobLeaseSeconds = parseBoundedIntEnv(env.FORGE_JOB_LEASE_SECONDS, DEFAULT_JOB_LEASE_SECONDS, 10, 600);
+  const jobLeaseSeconds = parseBoundedIntEnv(env.FORGE_JOB_LEASE_SECONDS, DEFAULT_JOB_LEASE_SECONDS, 1, 600);
 
   return {
     heartbeatStaleSeconds,

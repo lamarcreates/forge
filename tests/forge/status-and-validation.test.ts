@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   DEFAULT_HEARTBEAT_OFFLINE_SECONDS,
   DEFAULT_HEARTBEAT_STALE_SECONDS,
@@ -10,7 +13,7 @@ import {
   safeTraceUrl,
   safeWebUrl,
 } from '../../src/lib/shared/forge';
-import { getForgeConfig } from '../../src/lib/server/forge/runtime';
+import { getForgeConfig, openForgeStore } from '../../src/lib/server/forge/runtime';
 import {
   classifyStorageHealth,
   computeMachineStatus,
@@ -21,7 +24,9 @@ import {
   capLogTail,
   parsePagination,
   validateHeartbeatBody,
+  validateJobClaimBody,
   validateJobCreateBody,
+  validateStorageVolumeInput,
   validateSubscriptionCreateBody,
   validateWorkloadCreateBody,
   validateWorkloadPatchBody,
@@ -515,5 +520,117 @@ describe('Forge validation & runtime config', () => {
       expect((caught as ForgeStoreError).status).toBe(400);
       expect((caught as ForgeStoreError).code).toBe('INVALID_INPUT');
     }
+  });
+
+  test('FORGE_JOB_LEASE_SECONDS honors values down to 1s while falling back on invalid values and keeping claim body 10..600', async () => {
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: '2' }).jobLeaseSeconds).toBe(2);
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: '1' }).jobLeaseSeconds).toBe(1);
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: '0' }).jobLeaseSeconds).toBe(DEFAULT_JOB_LEASE_SECONDS);
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: '-5' }).jobLeaseSeconds).toBe(DEFAULT_JOB_LEASE_SECONDS);
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: 'abc' }).jobLeaseSeconds).toBe(DEFAULT_JOB_LEASE_SECONDS);
+    expect(getForgeConfig({ FORGE_JOB_LEASE_SECONDS: '999' }).jobLeaseSeconds).toBe(600);
+
+    // Request-body leaseSeconds still enforces 10..600 per PROJECT.md § 3
+    let bodyErr: unknown;
+    try {
+      validateJobClaimBody({ machineId: 'm1', workerId: 'w1', leaseSeconds: 5 });
+    } catch (err) {
+      bodyErr = err;
+    }
+    expect(bodyErr).toBeInstanceOf(ForgeStoreError);
+    expect((bodyErr as ForgeStoreError).status).toBe(400);
+    expect((bodyErr as ForgeStoreError).code).toBe('INVALID_INPUT');
+
+    // ForgeStore honors jobLeaseSeconds: 2 when claim omits leaseSeconds
+    const dir = await mkdtemp(join(tmpdir(), 'forge-lease-env-'));
+    const store = openForgeStore({ dataDirectory: dir, config: { jobLeaseSeconds: 2 } });
+    try {
+      expect(store.config.jobLeaseSeconds).toBe(2);
+      const t0 = Date.parse('2026-12-18T12:00:00.000Z');
+      store.recordHeartbeat(
+        {
+          machineId: 'lease-m1',
+          hostname: 'lease-m1',
+          os: 'linux',
+          arch: 'x64',
+          cpuCores: 4,
+          cpuPercent: 10,
+          memoryUsedBytes: 1000,
+          memoryTotalBytes: 4000,
+          loadAvg: [0.1, 0.1, 0.1],
+          uptimeSeconds: 100,
+        },
+        t0,
+      );
+      const created = store.enqueueJob({ title: 'Short lease job', type: 'noop', maxRetries: 2 }, 'admin', t0);
+      const claim1 = store.claimJob({ machineId: 'lease-m1', workerId: 'w1' }, t0);
+      expect(claim1?.id).toBe(created.id);
+      expect(claim1?.leaseExpiresAt).toBe(new Date(t0 + 2_000).toISOString());
+
+      // After 2.5s, lease has expired and is reclaimed by next worker
+      const claim2 = store.claimJob({ machineId: 'lease-m1', workerId: 'w2' }, t0 + 2_500);
+      expect(claim2?.id).toBe(created.id);
+      expect(claim2?.attempts).toBe(2);
+      expect(claim2?.leaseToken).not.toBe(claim1?.leaseToken);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('validateHeartbeatBody requires cpuCores >= 1', () => {
+    let zeroErr: unknown;
+    try {
+      validateHeartbeatBody({
+        machineId: 'm1',
+        hostname: 'box',
+        os: 'linux',
+        arch: 'x64',
+        cpuCores: 0,
+        cpuPercent: 10,
+        memoryUsedBytes: 100,
+        memoryTotalBytes: 200,
+        loadAvg: [0.5, 0.5, 0.5],
+        uptimeSeconds: 10,
+      });
+    } catch (err) {
+      zeroErr = err;
+    }
+    expect(zeroErr).toBeInstanceOf(ForgeStoreError);
+    expect((zeroErr as ForgeStoreError).status).toBe(400);
+    expect((zeroErr as ForgeStoreError).code).toBe('INVALID_INPUT');
+
+    const valid = validateHeartbeatBody({
+      machineId: 'm1',
+      hostname: 'box',
+      os: 'linux',
+      arch: 'x64',
+      cpuCores: 1,
+      cpuPercent: 10,
+      memoryUsedBytes: 100,
+      memoryTotalBytes: 200,
+      loadAvg: [0.5, 0.5, 0.5],
+      uptimeSeconds: 10,
+    });
+    expect(valid.cpuCores).toBe(1);
+  });
+
+  test('validateStorageVolumeInput enforces usedBytes <= totalBytes even when totalBytes === 0', () => {
+    const emptyVol = validateStorageVolumeInput(
+      { mountPoint: '/mnt/empty', totalBytes: 0, usedBytes: 0, availableBytes: 0 },
+      0,
+    );
+    expect(emptyVol.totalBytes).toBe(0);
+    expect(emptyVol.usedBytes).toBe(0);
+
+    let invalidErr: unknown;
+    try {
+      validateStorageVolumeInput({ mountPoint: '/mnt/empty', totalBytes: 0, usedBytes: 1, availableBytes: 0 }, 0);
+    } catch (err) {
+      invalidErr = err;
+    }
+    expect(invalidErr).toBeInstanceOf(ForgeStoreError);
+    expect((invalidErr as ForgeStoreError).status).toBe(400);
+    expect((invalidErr as ForgeStoreError).code).toBe('INVALID_INPUT');
   });
 });

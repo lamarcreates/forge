@@ -102,7 +102,7 @@ const roundUsageValue = (value: number, unit: SubscriptionQuotaUnit): number => 
 const classifySubscriptionStatus = (percentUsed: number): SubscriptionHealthStatus => {
   if (percentUsed >= 100) return 'exhausted';
   if (percentUsed >= 90) return 'critical';
-  if (percentUsed >= 75) return 'warning';
+  if (percentUsed >= 80) return 'warning';
   return 'healthy';
 };
 

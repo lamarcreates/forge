@@ -320,7 +320,7 @@ export const validateStorageVolumeInput = (raw: unknown, index: number): Storage
   const totalBytes = validateNonNegativeInt(raw.totalBytes, `volumes[${index}].totalBytes`);
   const usedBytes = validateNonNegativeInt(raw.usedBytes, `volumes[${index}].usedBytes`);
   const availableBytes = validateNonNegativeInt(raw.availableBytes, `volumes[${index}].availableBytes`);
-  if (totalBytes > 0 && usedBytes > totalBytes) {
+  if (usedBytes > totalBytes) {
     invalid(`volumes[${index}].usedBytes cannot exceed totalBytes.`);
   }
   return {
@@ -489,7 +489,7 @@ export const validateHeartbeatBody = (body: JsonObject): MachineHeartbeatInput =
   const arch = validateRequiredString(body.arch, 'arch', 64);
   const ipAddress = validateOptionalNullableString(body.ipAddress, 'ipAddress', 128);
   const tags = body.tags !== undefined ? validateStringArray(body.tags, 'tags') : undefined;
-  const cpuCores = validateBoundedInt(body.cpuCores, 'cpuCores', 0, 4096);
+  const cpuCores = validateBoundedInt(body.cpuCores, 'cpuCores', 1, 4096);
   const cpuModel = validateOptionalNullableString(body.cpuModel, 'cpuModel', 256);
   const cpuPercent = validateBoundedNumber(body.cpuPercent, 'cpuPercent', 0, 100);
   const memoryUsedBytes = validateNonNegativeInt(body.memoryUsedBytes, 'memoryUsedBytes');

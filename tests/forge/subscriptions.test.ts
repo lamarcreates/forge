@@ -64,22 +64,31 @@ describe('Forge T3-style Subscription Usage & Quotas (F35)', () => {
       expect(freePlan.secondaryWindow!.percentRemaining).toBe(20);
       expect(freePlan.secondaryWindow!.status).toBe('warning');
 
-      // Patch to warning/critical boundaries
-      const patchedCritical = store.updateSubscription(
+      // Patch through exact AC-10 threshold boundaries (79.9% healthy, 80%/89.9% warning, 90% critical, 100% exhausted)
+      const patchedHealthy = store.updateSubscription(
         freePlan.id,
-        { overrideUsed: 90, secondaryOverrideUsed: 50 },
+        { quotaLimit: 1000, overrideUsed: 799, secondaryOverrideUsed: 50 },
         nowMs + 1000,
       );
+      expect(patchedHealthy.primaryWindow.percentUsed).toBe(79.9);
+      expect(patchedHealthy.primaryWindow.status).toBe('healthy');
+
+      const patchedWarningLow = store.updateSubscription(freePlan.id, { overrideUsed: 800 }, nowMs + 2000);
+      expect(patchedWarningLow.primaryWindow.percentUsed).toBe(80);
+      expect(patchedWarningLow.primaryWindow.status).toBe('warning');
+
+      const patchedWarningHigh = store.updateSubscription(freePlan.id, { overrideUsed: 899 }, nowMs + 2500);
+      expect(patchedWarningHigh.primaryWindow.percentUsed).toBe(89.9);
+      expect(patchedWarningHigh.primaryWindow.status).toBe('warning');
+
+      const patchedCritical = store.updateSubscription(freePlan.id, { overrideUsed: 900 }, nowMs + 3000);
       expect(patchedCritical.primaryWindow.percentUsed).toBe(90);
       expect(patchedCritical.primaryWindow.status).toBe('critical');
 
-      const patchedWarning = store.updateSubscription(freePlan.id, { overrideUsed: 75 }, nowMs + 2000);
-      expect(patchedWarning.primaryWindow.percentUsed).toBe(75);
-      expect(patchedWarning.primaryWindow.status).toBe('warning');
-
-      const patchedHealthy = store.updateSubscription(freePlan.id, { overrideUsed: 74 }, nowMs + 3000);
-      expect(patchedHealthy.primaryWindow.percentUsed).toBe(74);
-      expect(patchedHealthy.primaryWindow.status).toBe('healthy');
+      const patchedExhausted = store.updateSubscription(freePlan.id, { overrideUsed: 1000 }, nowMs + 3500);
+      expect(patchedExhausted.primaryWindow.percentUsed).toBe(100);
+      expect(patchedExhausted.primaryWindow.percentRemaining).toBe(0);
+      expect(patchedExhausted.primaryWindow.status).toBe('exhausted');
 
       // Disable plan -> hidden unless includeDisabled=true
       store.updateSubscription(freePlan.id, { enabled: false }, nowMs + 4000);

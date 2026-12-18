@@ -672,7 +672,7 @@ export interface CollectedTelemetry {
 export const collectSystemTelemetry = async (options: CollectTelemetryOptions): Promise<CollectedTelemetry> => {
   const cpuPercent = await sampleCpuPercent(options.sampleMs ?? 200);
   const cpuList = cpus();
-  const cpuCores = Math.min(4096, Math.max(0, cpuList.length));
+  const cpuCores = Math.min(4096, Math.max(1, cpuList.length));
   const rawCpuModel = cpuList[0]?.model ? sanitizeSingleLine(cpuList[0].model, 256) : '';
   const mem = readMemoryMetrics();
   const rawLoad = loadavg();
