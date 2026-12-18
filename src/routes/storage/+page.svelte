@@ -89,12 +89,17 @@
   };
 
   afterNavigate(({ to, type }) => {
-    if (!to || to.route.id !== '/storage' || type === 'goto') return;
+    if (!to || to.route.id !== '/storage' || type !== 'popstate') return;
     const parsed = parseStorageFilters(to.url.searchParams);
     machineFilter = parsed.machine;
     healthFilter = parsed.health;
     searchQuery = parsed.q;
     void fetchStorage();
+  });
+
+  $effect(() => () => {
+    activeController?.abort();
+    if (searchTimer !== undefined) clearTimeout(searchTimer);
   });
 
   $effect(() => {
@@ -132,8 +137,6 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      activeController?.abort();
-      if (searchTimer !== undefined) clearTimeout(searchTimer);
     };
   });
 </script>
@@ -217,13 +220,13 @@
               <div class="forge-list-main">
                 <div class="forge-list-title-row">
                   <a
-                    class="forge-machine-name"
+                    class="forge-machine-name forge-break-all"
                     style="font-size: 13.5px;"
                     href={`/machines/${encodeURIComponent(alert.machineId)}`}
                   >
                     {alert.machineDisplayName}
                   </a>
-                  <span class="forge-mono">{alert.mountPoint}</span>
+                  <span class="forge-mono forge-break-all">{alert.mountPoint}</span>
                   <StatusBadge status={alert.health} dot />
                 </div>
                 <div class="forge-muted forge-mono">
@@ -318,11 +321,10 @@
             <div class="forge-volume-list">
               {#each m.volumes as vol (vol.id)}
                 <div class="forge-volume-item" style="background: var(--raised);">
-                  <div class="forge-panel-head">
-                    <div style="min-width: 0;">
-                      <div class="forge-mono" style="font-weight: 600;">
-                        {vol.mountPoint}{#if vol.label}
-                          <span class="forge-muted">({vol.label})</span>{/if}
+                  <div class="forge-panel-head forge-volume-head">
+                    <div style="min-width: 0; max-width: 100%;">
+                      <div class="forge-mono forge-break-all" style="font-weight: 600;">
+                        {vol.mountPoint}{#if vol.label}{' '}<span class="forge-muted">({vol.label})</span>{/if}
                       </div>
                       <div class="forge-muted forge-mono forge-break-all">
                         {vol.deviceName} · {vol.filesystem} · {formatRelativeTime(vol.updatedAt, nowMs)}

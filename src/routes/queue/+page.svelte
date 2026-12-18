@@ -63,6 +63,7 @@
   const hasActiveFilters = $derived(
     statusFilter !== 'all' || priorityFilter !== 'all' || machineFilter !== '' || searchQuery.trim() !== '',
   );
+  const drainingMachineIds = $derived(new Set(machines.filter((m) => m.draining).map((m) => m.id)));
 
   let activeController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -199,7 +200,7 @@
   };
 
   afterNavigate(({ to, type }) => {
-    if (!to || to.route.id !== '/queue' || type === 'goto') return;
+    if (!to || to.route.id !== '/queue' || type !== 'popstate') return;
     const parsed = parseQueueFilters(to.url.searchParams);
     chartWindow = parsed.window;
     statusFilter = parsed.status;
@@ -209,6 +210,11 @@
     pageNum = parsed.page;
     selectedJobId = parsed.job || null;
     void fetchQueue();
+  });
+
+  $effect(() => () => {
+    activeController?.abort();
+    if (searchTimer !== undefined) clearTimeout(searchTimer);
   });
 
   $effect(() => {
@@ -246,8 +252,6 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      activeController?.abort();
-      if (searchTimer !== undefined) clearTimeout(searchTimer);
     };
   });
 
@@ -445,7 +449,12 @@
               >
                 {m.displayName}
               </a>
-              <StatusBadge status={m.effectiveStatus} dot />
+              <div class="forge-inline-actions" style="flex-shrink: 0;">
+                <StatusBadge status={m.effectiveStatus} dot />
+                {#if drainingMachineIds.has(m.machineId)}
+                  <StatusBadge status="draining" />
+                {/if}
+              </div>
             </div>
 
             <MeterBar
@@ -505,6 +514,9 @@
         {#each machines as m (m.id)}
           <option value={m.id}>{m.displayName}</option>
         {/each}
+        {#if machineFilter && !machines.some((m) => m.id === machineFilter)}
+          <option value={machineFilter}>{machineFilter}</option>
+        {/if}
       </select>
 
       {#if hasActiveFilters}
@@ -559,8 +571,7 @@
                 <td style="min-width: 210px;">
                   <div class="forge-list-title">{job.title}</div>
                   <div class="forge-muted forge-mono">
-                    {job.type}{#if job.requiredHarness}
-                      · {job.requiredHarness}{/if}
+                    {job.type}{#if job.requiredHarness}{' · '}{job.requiredHarness}{/if}
                   </div>
                 </td>
                 <td>

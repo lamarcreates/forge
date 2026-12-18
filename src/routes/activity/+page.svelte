@@ -124,7 +124,7 @@
   };
 
   afterNavigate(({ to, type }) => {
-    if (!to || to.route.id !== '/activity' || type === 'goto') return;
+    if (!to || to.route.id !== '/activity' || type !== 'popstate') return;
     const parsed = parseActivityFilters(to.url.searchParams);
     machineFilter = parsed.machine;
     statusFilter = parsed.status;
@@ -134,6 +134,11 @@
     pageNum = parsed.page;
     pageLimit = parsed.limit;
     void fetchWorkloads();
+  });
+
+  $effect(() => () => {
+    activeController?.abort();
+    if (searchTimer !== undefined) clearTimeout(searchTimer);
   });
 
   $effect(() => {
@@ -171,8 +176,6 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      activeController?.abort();
-      if (searchTimer !== undefined) clearTimeout(searchTimer);
     };
   });
 </script>

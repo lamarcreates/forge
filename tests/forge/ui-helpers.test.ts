@@ -16,13 +16,16 @@ import {
   formatQuotaValue,
   formatResetCountdown,
   isoToDatetimeLocal,
+  normalizeFormText,
   parseActivityFilters,
   parseMachineFilters,
   parseMachineHistoryWindow,
+  parseOptionalFiniteNumber,
   parseQueueFilters,
   parseStorageFilters,
   priorityToLane,
   providerSeriesColor,
+  resolveEditedResetAt,
   serializeActivityFilters,
   serializeMachineFilters,
   serializeQueueFilters,
@@ -102,6 +105,48 @@ describe('forge-format helpers', () => {
 
     expect(buildTokensDeviceHref('dev-studio-1')).toBe('/tokens?devices=dev-studio-1');
     expect(buildTokensDeviceHref('dev,with,comma')).toContain('/tokens?devices=');
+  });
+
+  test('normalizes Svelte 5 numeric and nullable form inputs without throwing .trim() errors', () => {
+    expect(normalizeFormText('  hello  ')).toBe('hello');
+    expect(normalizeFormText('   ')).toBe('');
+    expect(normalizeFormText('')).toBe('');
+    expect(normalizeFormText(0)).toBe('0');
+    expect(normalizeFormText(36)).toBe('36');
+    expect(normalizeFormText(38.5)).toBe('38.5');
+    expect(normalizeFormText(null)).toBe('');
+    expect(normalizeFormText(undefined)).toBe('');
+
+    expect(parseOptionalFiniteNumber('')).toBeNull();
+    expect(parseOptionalFiniteNumber('   ')).toBeNull();
+    expect(parseOptionalFiniteNumber(null)).toBeNull();
+    expect(parseOptionalFiniteNumber(undefined)).toBeNull();
+    expect(parseOptionalFiniteNumber(0)).toBe(0);
+    expect(parseOptionalFiniteNumber('0')).toBe(0);
+    expect(parseOptionalFiniteNumber(36)).toBe(36);
+    expect(parseOptionalFiniteNumber(' 38.5 ')).toBe(38.5);
+    expect(Number.isNaN(parseOptionalFiniteNumber('abc'))).toBe(true);
+    expect(Number.isNaN(parseOptionalFiniteNumber(Number.POSITIVE_INFINITY))).toBe(true);
+  });
+
+  test('resolves edited reset timestamps without overwriting unanchored reset_at when unchanged', () => {
+    // Unchanged prefilled value returns undefined so PATCH omits resetAt and preserves NULL/precision
+    expect(resolveEditedResetAt('2026-12-18T14:30', '2026-12-18T14:30')).toBeUndefined();
+    expect(resolveEditedResetAt('  2026-12-18T14:30  ', '2026-12-18T14:30')).toBeUndefined();
+    expect(resolveEditedResetAt('', '')).toBeUndefined();
+    expect(resolveEditedResetAt(null, '')).toBeUndefined();
+
+    // Explicitly cleared returns null so PATCH clears reset_at
+    expect(resolveEditedResetAt('', '2026-12-18T14:30')).toBeNull();
+    expect(resolveEditedResetAt('   ', '2026-12-18T14:30')).toBeNull();
+
+    // Changed valid datetime returns ISO-8601 UTC string
+    const changed = resolveEditedResetAt('2026-12-19T09:15', '2026-12-18T14:30');
+    expect(changed).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(changed).toBe(datetimeLocalToIso('2026-12-19T09:15'));
+
+    // Invalid modified datetime returns null
+    expect(resolveEditedResetAt('not-a-date', '2026-12-18T14:30')).toBeNull();
   });
 
   test('sanitizes and round-trips URL filters across /, /activity, /queue, and /storage', () => {

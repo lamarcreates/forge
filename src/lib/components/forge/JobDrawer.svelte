@@ -21,42 +21,70 @@
   let actionBusy = $state(false);
   let actionError = $state('');
 
+  let requestSeq = 0;
+  let activeController: AbortController | null = null;
+
+  const activeJob = $derived(job && job.id === jobId ? job : null);
+
   const loadJob = async (id: string, signal?: AbortSignal) => {
+    const seq = ++requestSeq;
     loading = true;
     errorMsg = '';
     actionError = '';
     try {
       const detail = await forgeApi.getJob(id, signal ? { signal } : undefined);
+      if (seq !== requestSeq || signal?.aborted || jobId !== id) return;
       job = detail.job;
       events = detail.events;
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || seq !== requestSeq || signal?.aborted || jobId !== id) return;
+      job = null;
+      events = [];
       errorMsg = isForgeApiError(err) ? err.message : 'Unable to load job details.';
     } finally {
-      loading = false;
+      if (seq === requestSeq && !signal?.aborted) {
+        loading = false;
+      }
     }
   };
 
   $effect(() => {
-    if (!jobId) {
-      job = null;
-      events = [];
-      errorMsg = '';
-      actionError = '';
+    const currentId = jobId;
+    activeController?.abort();
+    activeController = null;
+    actionBusy = false;
+    actionError = '';
+    errorMsg = '';
+
+    job = null;
+    events = [];
+
+    if (!currentId) {
+      requestSeq += 1;
+      loading = false;
       return;
     }
+
     const controller = new AbortController();
-    void loadJob(jobId, controller.signal);
-    return () => controller.abort();
+    activeController = controller;
+    void loadJob(currentId, controller.signal);
+    return () => {
+      controller.abort();
+      if (activeController === controller) {
+        activeController = null;
+      }
+    };
   });
 
   const canCancel = $derived(
-    canOperate && job !== null && (job.status === 'queued' || job.status === 'leased' || job.status === 'running'),
+    canOperate &&
+      activeJob !== null &&
+      (activeJob.status === 'queued' || activeJob.status === 'leased' || activeJob.status === 'running'),
   );
   const canRetry = $derived(
     canOperate &&
-      job !== null &&
-      (job.status === 'failed' || job.status === 'cancelled' || job.status === 'dead_letter'),
+      activeJob !== null &&
+      (activeJob.status === 'failed' || activeJob.status === 'cancelled' || activeJob.status === 'dead_letter'),
   );
 
   const formatJson = (value: unknown): string => {
@@ -68,32 +96,48 @@
   };
 
   const handleCancel = async () => {
-    if (!job || actionBusy) return;
+    if (!activeJob || actionBusy) return;
+    const targetId = activeJob.id;
     actionBusy = true;
     actionError = '';
     try {
-      await forgeApi.cancelJob(job.id, { reason: 'Cancelled from Forge dashboard' });
-      await loadJob(job.id);
+      await forgeApi.cancelJob(targetId, { reason: 'Cancelled from Forge dashboard' });
       onMutated?.();
+      if (jobId !== targetId) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      await loadJob(targetId, controller.signal);
     } catch (err) {
+      if (jobId !== targetId || isAbortError(err)) return;
       actionError = isForgeApiError(err) ? err.message : 'Unable to cancel job.';
     } finally {
-      actionBusy = false;
+      if (jobId === targetId) {
+        actionBusy = false;
+      }
     }
   };
 
   const handleRetry = async () => {
-    if (!job || actionBusy) return;
+    if (!activeJob || actionBusy) return;
+    const targetId = activeJob.id;
     actionBusy = true;
     actionError = '';
     try {
-      await forgeApi.retryJob(job.id);
-      await loadJob(job.id);
+      await forgeApi.retryJob(targetId);
       onMutated?.();
+      if (jobId !== targetId) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      await loadJob(targetId, controller.signal);
     } catch (err) {
+      if (jobId !== targetId || isAbortError(err)) return;
       actionError = isForgeApiError(err) ? err.message : 'Unable to retry job.';
     } finally {
-      actionBusy = false;
+      if (jobId === targetId) {
+        actionBusy = false;
+      }
     }
   };
 
@@ -114,17 +158,17 @@
     <div class="forge-drawer" role="dialog" aria-modal="true" aria-labelledby="job-drawer-title">
       <div class="forge-drawer-head">
         <div style="min-width: 0;">
-          {#if job}
+          {#if activeJob}
             <div class="forge-inline-actions" style="margin-bottom: 6px;">
-              <StatusBadge status={job.status} dot />
+              <StatusBadge status={activeJob.status} dot />
               <StatusBadge
-                status={priorityToLane(job.priority)}
-                label={`P${job.priority} ${priorityToLane(job.priority)}`}
+                status={priorityToLane(activeJob.priority)}
+                label={`P${activeJob.priority} ${priorityToLane(activeJob.priority)}`}
                 variant="priority"
               />
-              <span class="forge-chip">{job.type}</span>
+              <span class="forge-chip">{activeJob.type}</span>
             </div>
-            <h2 id="job-drawer-title" class="forge-panel-title">{job.title}</h2>
+            <h2 id="job-drawer-title" class="forge-panel-title">{activeJob.title}</h2>
           {:else}
             <h2 id="job-drawer-title" class="forge-panel-title">Job Details</h2>
           {/if}
@@ -134,11 +178,12 @@
       </div>
 
       <div class="forge-drawer-body">
-        {#if loading && !job}
+        {#if loading && !activeJob}
           <p class="forge-muted" role="status">Loading job details and event timeline…</p>
         {:else if errorMsg}
           <p class="forge-alert error" role="alert">{errorMsg}</p>
-        {:else if job}
+        {:else if activeJob}
+          {@const job = activeJob}
           {#if actionError}
             <p class="forge-alert error" role="alert">{actionError}</p>
           {/if}

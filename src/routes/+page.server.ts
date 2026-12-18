@@ -46,19 +46,33 @@ const EMPTY_SUBSCRIPTIONS: SubscriptionListResponse = {
 export const load: PageServerLoad = async ({ fetch, url }) => {
   const api = createForgeApi(fetch);
   const initialFilters = parseMachineFilters(url.searchParams);
+  const hasInitialFilters =
+    initialFilters.status !== 'all' || initialFilters.tag !== '' || initialFilters.os !== '' || initialFilters.q !== '';
 
   let machinesData: MachineListResponse = EMPTY_MACHINES;
   let storageAlerts: readonly StorageAlert[] = [];
   let subscriptionsData: SubscriptionListResponse = EMPTY_SUBSCRIPTIONS;
+  let fleetTags: readonly string[] = [];
+  let fleetOses: readonly string[] = [];
   let loadError = '';
 
   try {
-    const [machinesRes, storageRes, subsRes] = await Promise.all([
+    const [machinesRes, unfilteredRes, storageRes, subsRes] = await Promise.all([
       api.listMachines(initialFilters),
+      hasInitialFilters ? api.listMachines().catch(() => null) : Promise.resolve(null),
       api.listStorage({ health: 'all' }).catch(() => null),
       api.listSubscriptions().catch(() => null),
     ]);
     machinesData = machinesRes;
+    const facetMachines = unfilteredRes ? unfilteredRes.machines : machinesRes.machines;
+    const tagSet = new Set<string>();
+    const osSet = new Set<string>();
+    for (const m of facetMachines) {
+      for (const tag of m.tags) tagSet.add(tag);
+      if (m.os) osSet.add(m.os);
+    }
+    fleetTags = [...tagSet].sort((a, b) => a.localeCompare(b));
+    fleetOses = [...osSet].sort((a, b) => a.localeCompare(b));
     if (storageRes) storageAlerts = storageRes.alerts;
     if (subsRes) subscriptionsData = subsRes;
   } catch (err) {
@@ -69,6 +83,8 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
     machinesData,
     storageAlerts,
     subscriptionsData,
+    fleetTags,
+    fleetOses,
     initialFilters,
     loadError,
   };

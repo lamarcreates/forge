@@ -1,6 +1,6 @@
 <script lang="ts">
   import { forgeApi, isForgeApiError } from '#lib/client/forge-api';
-  import { datetimeLocalToIso } from '#lib/client/forge-format';
+  import { datetimeLocalToIso, normalizeFormText, parseOptionalFiniteNumber } from '#lib/client/forge-format';
   import { FORGE_HARNESSES, type ForgeJob, type MachineView } from '#lib/shared/forge';
 
   interface Props {
@@ -14,11 +14,11 @@
 
   let title = $state('');
   let jobType = $state('echo');
-  let priority = $state('50');
+  let priority = $state<string | number | null>('50');
   let requiredTags = $state('');
   let requiredHarness = $state('');
   let targetMachineId = $state('');
-  let maxRetries = $state('3');
+  let maxRetries = $state<string | number | null>('3');
   let scheduledFor = $state('');
   let payloadText = $state('{\n  "message": "hello from forge"\n}');
   let submitting = $state(false);
@@ -72,14 +72,14 @@
       return;
     }
 
-    const parsedPriority = Number(priority);
-    if (!Number.isInteger(parsedPriority) || parsedPriority < 0 || parsedPriority > 100) {
+    const parsedPriority = parseOptionalFiniteNumber(priority);
+    if (parsedPriority === null || !Number.isInteger(parsedPriority) || parsedPriority < 0 || parsedPriority > 100) {
       formError = 'Priority must be an integer between 0 and 100.';
       return;
     }
 
-    const parsedRetries = Number(maxRetries);
-    if (!Number.isInteger(parsedRetries) || parsedRetries < 0 || parsedRetries > 20) {
+    const parsedRetries = parseOptionalFiniteNumber(maxRetries);
+    if (parsedRetries === null || !Number.isInteger(parsedRetries) || parsedRetries < 0 || parsedRetries > 20) {
       formError = 'Max retries must be an integer between 0 and 20.';
       return;
     }
@@ -99,8 +99,9 @@
       .map((t) => t.trim())
       .filter(Boolean);
 
-    const scheduledIso = scheduledFor.trim() ? datetimeLocalToIso(scheduledFor) : null;
-    if (scheduledFor.trim() && !scheduledIso) {
+    const cleanScheduled = normalizeFormText(scheduledFor);
+    const scheduledIso = cleanScheduled ? datetimeLocalToIso(cleanScheduled) : null;
+    if (cleanScheduled && !scheduledIso) {
       formError = 'Scheduled time must be a valid date and time.';
       return;
     }

@@ -7,7 +7,10 @@
     formatResetCountdown,
     formatUsd,
     isoToDatetimeLocal,
+    normalizeFormText,
+    parseOptionalFiniteNumber,
     providerSeriesColor,
+    resolveEditedResetAt,
     SUBSCRIPTION_PRESETS,
     type SubscriptionPreset,
   } from '#lib/client/forge-format';
@@ -47,18 +50,18 @@
   let accountLabel = $state('');
   let harness = $state('claude');
   let billingCycle = $state<SubscriptionBillingCycle>('rolling_5h');
-  let customWindowSeconds = $state('18000');
+  let customWindowSeconds = $state<string | number | null>('18000');
   let quotaUnit = $state<SubscriptionQuotaUnit>('usd');
-  let quotaLimit = $state('45');
-  let monthlyPriceUsd = $state('200');
+  let quotaLimit = $state<string | number | null>('45');
+  let monthlyPriceUsd = $state<string | number | null>('200');
   let resetAtLocal = $state('');
-  let overrideUsed = $state('');
+  let overrideUsed = $state<string | number | null>('');
 
   let hasSecondary = $state(false);
   let secondaryLabel = $state('Weekly');
-  let secondaryWindowSeconds = $state('604800');
-  let secondaryQuotaLimit = $state('250');
-  let secondaryOverrideUsed = $state('');
+  let secondaryWindowSeconds = $state<string | number | null>('604800');
+  let secondaryQuotaLimit = $state<string | number | null>('250');
+  let secondaryOverrideUsed = $state<string | number | null>('');
   let secondaryResetAtLocal = $state('');
 
   let creating = $state(false);
@@ -77,18 +80,20 @@
   let editAccountLabel = $state('');
   let editHarness = $state('');
   let editBillingCycle = $state<SubscriptionBillingCycle>('rolling_5h');
-  let editWindowSeconds = $state('');
+  let editWindowSeconds = $state<string | number | null>('');
   let editQuotaUnit = $state<SubscriptionQuotaUnit>('usd');
-  let editQuotaLimit = $state('');
-  let editMonthlyPriceUsd = $state('');
-  let editOverrideUsed = $state('');
+  let editQuotaLimit = $state<string | number | null>('');
+  let editMonthlyPriceUsd = $state<string | number | null>('');
+  let editOverrideUsed = $state<string | number | null>('');
   let editResetAtLocal = $state('');
+  let editInitialResetAtLocal = $state('');
   let editHasSecondary = $state(false);
   let editSecondaryLabel = $state('');
-  let editSecondaryWindowSeconds = $state('');
-  let editSecondaryQuotaLimit = $state('');
-  let editSecondaryOverrideUsed = $state('');
+  let editSecondaryWindowSeconds = $state<string | number | null>('');
+  let editSecondaryQuotaLimit = $state<string | number | null>('');
+  let editSecondaryOverrideUsed = $state<string | number | null>('');
   let editSecondaryResetAtLocal = $state('');
+  let editInitialSecondaryResetAtLocal = $state('');
   let savingEdit = $state(false);
   let editError = $state('');
 
@@ -137,17 +142,18 @@
     createError = '';
     createSuccess = '';
 
-    const cleanProvider = provider.trim().toLowerCase();
-    const cleanPlan = planName.trim();
-    const cleanHarness = harness.trim().toLowerCase();
-    const parsedLimit = Number(quotaLimit);
-    const parsedPrice = monthlyPriceUsd.trim() === '' ? 0 : Number(monthlyPriceUsd);
+    const cleanProvider = normalizeFormText(provider).toLowerCase();
+    const cleanPlan = normalizeFormText(planName);
+    const cleanHarness = normalizeFormText(harness).toLowerCase();
+    const parsedLimit = parseOptionalFiniteNumber(quotaLimit);
+    const parsedPriceRaw = parseOptionalFiniteNumber(monthlyPriceUsd);
+    const parsedPrice = parsedPriceRaw === null ? 0 : parsedPriceRaw;
 
     if (!cleanProvider || !cleanPlan || !cleanHarness) {
       createError = 'Provider, plan name, and harness are required.';
       return;
     }
-    if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+    if (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit <= 0) {
       createError = 'Quota limit must be greater than 0.';
       return;
     }
@@ -158,8 +164,8 @@
 
     let parsedWindowSec: number | undefined;
     if (billingCycle === 'custom') {
-      const n = Number(customWindowSeconds);
-      if (!Number.isInteger(n) || n < 1 || n > 31_622_400) {
+      const n = parseOptionalFiniteNumber(customWindowSeconds);
+      if (n === null || !Number.isInteger(n) || n < 1 || n > 31_622_400) {
         createError = 'Custom window seconds must be an integer between 1 and 31622400.';
         return;
       }
@@ -167,17 +173,18 @@
     }
 
     let parsedOverride: number | null | undefined;
-    if (overrideUsed.trim() !== '') {
-      const n = Number(overrideUsed);
-      if (!Number.isFinite(n) || n < 0) {
+    const overrideNum = parseOptionalFiniteNumber(overrideUsed);
+    if (overrideNum !== null) {
+      if (!Number.isFinite(overrideNum) || overrideNum < 0) {
         createError = 'Current used override must be 0 or greater.';
         return;
       }
-      parsedOverride = n;
+      parsedOverride = overrideNum;
     }
 
-    const parsedResetIso = resetAtLocal.trim() ? datetimeLocalToIso(resetAtLocal) : null;
-    if (resetAtLocal.trim() && !parsedResetIso) {
+    const cleanResetAt = normalizeFormText(resetAtLocal);
+    const parsedResetIso = cleanResetAt ? datetimeLocalToIso(cleanResetAt) : null;
+    if (cleanResetAt && !parsedResetIso) {
       createError = 'Primary reset time must be a valid date and time.';
       return;
     }
@@ -188,29 +195,30 @@
     let secResetIso: string | null = null;
 
     if (hasSecondary) {
-      const sw = Number(secondaryWindowSeconds);
-      const sl = Number(secondaryQuotaLimit);
-      if (!Number.isInteger(sw) || sw < 1 || sw > 31_622_400) {
+      const sw = parseOptionalFiniteNumber(secondaryWindowSeconds);
+      const sl = parseOptionalFiniteNumber(secondaryQuotaLimit);
+      if (sw === null || !Number.isInteger(sw) || sw < 1 || sw > 31_622_400) {
         createError = 'Secondary window seconds must be a positive integer.';
         return;
       }
-      if (!Number.isFinite(sl) || sl <= 0) {
+      if (sl === null || !Number.isFinite(sl) || sl <= 0) {
         createError = 'Secondary quota limit must be greater than 0.';
         return;
       }
       secWindowSec = sw;
       secLimit = sl;
 
-      if (secondaryOverrideUsed.trim() !== '') {
-        const so = Number(secondaryOverrideUsed);
+      const so = parseOptionalFiniteNumber(secondaryOverrideUsed);
+      if (so !== null) {
         if (!Number.isFinite(so) || so < 0) {
           createError = 'Secondary used override must be 0 or greater.';
           return;
         }
         secOverride = so;
       }
-      if (secondaryResetAtLocal.trim()) {
-        secResetIso = datetimeLocalToIso(secondaryResetAtLocal);
+      const cleanSecReset = normalizeFormText(secondaryResetAtLocal);
+      if (cleanSecReset) {
+        secResetIso = datetimeLocalToIso(cleanSecReset);
         if (!secResetIso) {
           createError = 'Secondary reset time must be a valid date and time.';
           return;
@@ -221,7 +229,7 @@
     const body: SubscriptionCreateInput = {
       provider: cleanProvider,
       planName: cleanPlan,
-      accountLabel: accountLabel.trim(),
+      accountLabel: normalizeFormText(accountLabel),
       harness: cleanHarness,
       billingCycle,
       ...(parsedWindowSec !== undefined ? { windowSeconds: parsedWindowSec } : {}),
@@ -232,7 +240,7 @@
       ...(parsedOverride !== undefined ? { overrideUsed: parsedOverride } : {}),
       ...(hasSecondary
         ? {
-            secondaryWindowLabel: secondaryLabel.trim() || 'Secondary',
+            secondaryWindowLabel: normalizeFormText(secondaryLabel) || 'Secondary',
             secondaryWindowSeconds: secWindowSec,
             secondaryQuotaLimit: secLimit,
             ...(secOverride !== undefined ? { secondaryOverrideUsed: secOverride } : {}),
@@ -272,7 +280,9 @@
     editQuotaLimit = String(sub.primaryWindow.limit);
     editMonthlyPriceUsd = String(sub.monthlyPriceUsd);
     editOverrideUsed = sub.primaryWindow.source === 'override' ? String(sub.primaryWindow.used) : '';
-    editResetAtLocal = isoToDatetimeLocal(sub.primaryWindow.resetAt);
+    const initialResetLocal = isoToDatetimeLocal(sub.primaryWindow.resetAt);
+    editResetAtLocal = initialResetLocal;
+    editInitialResetAtLocal = initialResetLocal;
 
     if (sub.secondaryWindow) {
       editHasSecondary = true;
@@ -280,7 +290,9 @@
       editSecondaryWindowSeconds = String(sub.secondaryWindow.windowSeconds);
       editSecondaryQuotaLimit = String(sub.secondaryWindow.limit);
       editSecondaryOverrideUsed = sub.secondaryWindow.source === 'override' ? String(sub.secondaryWindow.used) : '';
-      editSecondaryResetAtLocal = isoToDatetimeLocal(sub.secondaryWindow.resetAt);
+      const initialSecResetLocal = isoToDatetimeLocal(sub.secondaryWindow.resetAt);
+      editSecondaryResetAtLocal = initialSecResetLocal;
+      editInitialSecondaryResetAtLocal = initialSecResetLocal;
     } else {
       editHasSecondary = false;
       editSecondaryLabel = 'Weekly';
@@ -288,6 +300,7 @@
       editSecondaryQuotaLimit = '';
       editSecondaryOverrideUsed = '';
       editSecondaryResetAtLocal = '';
+      editInitialSecondaryResetAtLocal = '';
     }
     editError = '';
   };
@@ -299,13 +312,18 @@
     listError = '';
     listSuccess = '';
 
-    const parsedLimit = Number(editQuotaLimit);
-    const parsedPrice = editMonthlyPriceUsd.trim() === '' ? 0 : Number(editMonthlyPriceUsd);
-    if (!editProvider.trim() || !editPlanName.trim() || !editHarness.trim()) {
+    const cleanEditProvider = normalizeFormText(editProvider).toLowerCase();
+    const cleanEditPlan = normalizeFormText(editPlanName);
+    const cleanEditHarness = normalizeFormText(editHarness).toLowerCase();
+    const parsedLimit = parseOptionalFiniteNumber(editQuotaLimit);
+    const parsedPriceRaw = parseOptionalFiniteNumber(editMonthlyPriceUsd);
+    const parsedPrice = parsedPriceRaw === null ? 0 : parsedPriceRaw;
+
+    if (!cleanEditProvider || !cleanEditPlan || !cleanEditHarness) {
       editError = 'Provider, plan name, and harness are required.';
       return;
     }
-    if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+    if (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit <= 0) {
       editError = 'Quota limit must be greater than 0.';
       return;
     }
@@ -316,8 +334,8 @@
 
     let parsedWindowSec: number | undefined;
     if (editBillingCycle === 'custom') {
-      const n = Number(editWindowSeconds);
-      if (!Number.isInteger(n) || n < 1 || n > 31_622_400) {
+      const n = parseOptionalFiniteNumber(editWindowSeconds);
+      if (n === null || !Number.isInteger(n) || n < 1 || n > 31_622_400) {
         editError = 'Custom window seconds must be a positive integer.';
         return;
       }
@@ -325,67 +343,69 @@
     }
 
     let parsedOverride: number | null = null;
-    if (editOverrideUsed.trim() !== '') {
-      const n = Number(editOverrideUsed);
-      if (!Number.isFinite(n) || n < 0) {
+    const editOverrideNum = parseOptionalFiniteNumber(editOverrideUsed);
+    if (editOverrideNum !== null) {
+      if (!Number.isFinite(editOverrideNum) || editOverrideNum < 0) {
         editError = 'Used override must be 0 or greater.';
         return;
       }
-      parsedOverride = n;
+      parsedOverride = editOverrideNum;
     }
 
-    const parsedResetIso = editResetAtLocal.trim() ? datetimeLocalToIso(editResetAtLocal) : null;
-    if (editResetAtLocal.trim() && !parsedResetIso) {
+    const cleanResetAt = normalizeFormText(editResetAtLocal);
+    const resolvedResetAt = resolveEditedResetAt(cleanResetAt, editInitialResetAtLocal);
+    if (cleanResetAt !== '' && resolvedResetAt === null) {
       editError = 'Reset timestamp is invalid.';
       return;
     }
 
     let patch: SubscriptionPatchInput = {
-      provider: editProvider.trim().toLowerCase(),
-      planName: editPlanName.trim(),
-      accountLabel: editAccountLabel.trim(),
-      harness: editHarness.trim().toLowerCase(),
+      provider: cleanEditProvider,
+      planName: cleanEditPlan,
+      accountLabel: normalizeFormText(editAccountLabel),
+      harness: cleanEditHarness,
       billingCycle: editBillingCycle,
       ...(parsedWindowSec !== undefined ? { windowSeconds: parsedWindowSec } : {}),
       quotaUnit: editQuotaUnit,
       quotaLimit: parsedLimit,
       monthlyPriceUsd: parsedPrice,
       overrideUsed: parsedOverride,
-      resetAt: parsedResetIso,
+      ...(resolvedResetAt !== undefined ? { resetAt: resolvedResetAt } : {}),
     };
 
     if (editHasSecondary) {
-      const sw = Number(editSecondaryWindowSeconds);
-      const sl = Number(editSecondaryQuotaLimit);
-      if (!Number.isInteger(sw) || sw < 1 || sw > 31_622_400) {
+      const sw = parseOptionalFiniteNumber(editSecondaryWindowSeconds);
+      const sl = parseOptionalFiniteNumber(editSecondaryQuotaLimit);
+      if (sw === null || !Number.isInteger(sw) || sw < 1 || sw > 31_622_400) {
         editError = 'Secondary window seconds must be a positive integer.';
         return;
       }
-      if (!Number.isFinite(sl) || sl <= 0) {
+      if (sl === null || !Number.isFinite(sl) || sl <= 0) {
         editError = 'Secondary quota limit must be greater than 0.';
         return;
       }
       let so: number | null = null;
-      if (editSecondaryOverrideUsed.trim() !== '') {
-        const n = Number(editSecondaryOverrideUsed);
-        if (!Number.isFinite(n) || n < 0) {
+      const editSecOverrideNum = parseOptionalFiniteNumber(editSecondaryOverrideUsed);
+      if (editSecOverrideNum !== null) {
+        if (!Number.isFinite(editSecOverrideNum) || editSecOverrideNum < 0) {
           editError = 'Secondary used override must be 0 or greater.';
           return;
         }
-        so = n;
+        so = editSecOverrideNum;
       }
-      const sr = editSecondaryResetAtLocal.trim() ? datetimeLocalToIso(editSecondaryResetAtLocal) : null;
-      if (editSecondaryResetAtLocal.trim() && !sr) {
+      const cleanSecReset = normalizeFormText(editSecondaryResetAtLocal);
+      const resolvedSecResetAt = resolveEditedResetAt(cleanSecReset, editInitialSecondaryResetAtLocal);
+      if (cleanSecReset !== '' && resolvedSecResetAt === null) {
         editError = 'Secondary reset timestamp is invalid.';
         return;
       }
       patch = {
         ...patch,
-        secondaryWindowLabel: editSecondaryLabel.trim() || 'Secondary',
+        secondaryWindowLabel: normalizeFormText(editSecondaryLabel) || 'Secondary',
         secondaryWindowSeconds: sw,
         secondaryQuotaLimit: sl,
         secondaryOverrideUsed: so,
-        secondaryResetAt: sr,
+        ...(resolvedSecResetAt !== undefined ? { secondaryResetAt: resolvedSecResetAt } : {}),
       };
     } else {
       patch = {
@@ -743,8 +763,9 @@
                   {/if}
                 </div>
                 <div class="forge-sub-provider">
-                  {sub.provider} · {sub.harness}{#if sub.accountLabel}
-                    · {sub.accountLabel}{/if} · {CYCLE_LABELS[sub.billingCycle]} · {formatUsd(sub.monthlyPriceUsd)}/mo
+                  {sub.provider} · {sub.harness}{#if sub.accountLabel}{' · '}{sub.accountLabel}{/if} · {CYCLE_LABELS[
+                    sub.billingCycle
+                  ]} · {formatUsd(sub.monthlyPriceUsd)}/mo
                 </div>
               </div>
 
@@ -886,6 +907,9 @@
                     {#each FORGE_HARNESSES as h (h)}
                       <option value={h}>{h}</option>
                     {/each}
+                    {#if editHarness && !(FORGE_HARNESSES as readonly string[]).includes(editHarness)}
+                      <option value={editHarness}>{editHarness}</option>
+                    {/if}
                   </select>
                 </div>
 

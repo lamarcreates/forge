@@ -18,7 +18,7 @@
     <h1 class="forge-shell-title" style="margin-bottom: 8px;">
       {statusCode === 404 ? 'Resource not found' : 'Something went wrong'}
     </h1>
-    <p class="forge-shell-subtitle" style="margin-bottom: 18px;">{message}</p>
+    <p class="forge-shell-subtitle forge-break-all" style="margin-bottom: 18px;">{message}</p>
     <div class="forge-shell-actions">
       <a class="forge-action-link primary" href="/">← Back to Machines</a>
       <a class="forge-action-link" href="/activity">Activity Stream</a>

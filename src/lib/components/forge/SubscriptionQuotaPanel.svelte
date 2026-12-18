@@ -128,8 +128,7 @@
             <div class="forge-sub-title-block">
               <div class="forge-sub-plan">{sub.planName}</div>
               <div class="forge-sub-provider">
-                {sub.provider} · {sub.harness}{#if sub.accountLabel}
-                  · {sub.accountLabel}{/if}
+                {sub.provider} · {sub.harness}{#if sub.accountLabel}{' · '}{sub.accountLabel}{/if}
               </div>
             </div>
             <StatusBadge status={sub.primaryWindow.status} dot />

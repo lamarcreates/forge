@@ -24,6 +24,8 @@
   let machinesData = $derived(data.machinesData);
   let storageAlerts = $derived(data.storageAlerts);
   let subscriptionsData = $derived(data.subscriptionsData);
+  let knownTags = $derived<readonly string[]>(data.fleetTags);
+  let knownOses = $derived<readonly string[]>(data.fleetOses);
   let loadError = $derived(data.loadError);
 
   let statusFilter = $derived<MachineFilterStatus>(data.initialFilters.status);
@@ -44,7 +46,7 @@
   const machines = $derived(machinesData.machines);
 
   const availableTags = $derived.by(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(knownTags);
     for (const m of machines) {
       for (const tag of m.tags) set.add(tag);
     }
@@ -53,7 +55,7 @@
   });
 
   const availableOses = $derived.by(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(knownOses);
     for (const m of machines) {
       if (m.os) set.add(m.os);
     }
@@ -75,6 +77,7 @@
     refreshing = true;
     try {
       const filters = { status: statusFilter, tag: tagFilter, os: osFilter, q: searchQuery };
+      const isFiltered = filters.status !== 'all' || filters.tag !== '' || filters.os !== '' || filters.q.trim() !== '';
       const includeMeta = opts?.includeMeta ?? true;
       const [machinesRes, storageRes, subsRes] = await Promise.all([
         forgeApi.listMachines(filters, { signal: controller.signal }),
@@ -82,6 +85,25 @@
         includeMeta ? forgeApi.listSubscriptions(undefined, { signal: controller.signal }).catch(() => null) : null,
       ]);
       machinesData = machinesRes;
+      if (!isFiltered) {
+        const nextTags = new Set<string>();
+        const nextOses = new Set<string>();
+        for (const m of machinesRes.machines) {
+          for (const tag of m.tags) nextTags.add(tag);
+          if (m.os) nextOses.add(m.os);
+        }
+        knownTags = [...nextTags].sort((a, b) => a.localeCompare(b));
+        knownOses = [...nextOses].sort((a, b) => a.localeCompare(b));
+      } else if (machinesRes.machines.length > 0) {
+        const nextTags = new Set<string>(knownTags);
+        const nextOses = new Set<string>(knownOses);
+        for (const m of machinesRes.machines) {
+          for (const tag of m.tags) nextTags.add(tag);
+          if (m.os) nextOses.add(m.os);
+        }
+        knownTags = [...nextTags].sort((a, b) => a.localeCompare(b));
+        knownOses = [...nextOses].sort((a, b) => a.localeCompare(b));
+      }
       if (storageRes) storageAlerts = storageRes.alerts;
       if (subsRes) subscriptionsData = subsRes;
       loadError = '';
@@ -132,13 +154,18 @@
   };
 
   afterNavigate(({ to, type }) => {
-    if (!to || to.route.id !== '/' || type === 'goto') return;
+    if (!to || to.route.id !== '/' || type !== 'popstate') return;
     const parsed = parseMachineFilters(to.url.searchParams);
     statusFilter = parsed.status;
     tagFilter = parsed.tag;
     osFilter = parsed.os;
     searchQuery = parsed.q;
     void fetchFleet({ includeMeta: false });
+  });
+
+  $effect(() => () => {
+    activeController?.abort();
+    if (searchTimer !== undefined) clearTimeout(searchTimer);
   });
 
   $effect(() => {
@@ -179,8 +206,6 @@
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      activeController?.abort();
-      if (searchTimer !== undefined) clearTimeout(searchTimer);
     };
   });
 
@@ -297,12 +322,10 @@
             Storage Alert: {summary.storageCriticals} critical, {summary.storageWarnings} warning
           </strong>
           {#if storageAlerts.length > 0}
-            <div class="forge-muted" style="color: inherit; opacity: 0.9; margin-top: 3px;">
+            <div class="forge-muted forge-break-all" style="color: inherit; opacity: 0.9; margin-top: 3px;">
               {#each storageAlerts.slice(0, 3) as alert, idx (`${alert.machineId}:${alert.mountPoint}`)}
-                {#if idx > 0}
-                  ·
-                {/if}
-                <span class="forge-mono">
+                {#if idx > 0}{' · '}{/if}
+                <span class="forge-mono forge-break-all">
                   {alert.machineDisplayName} ({alert.mountPoint}: {formatPercent(alert.utilizationPercent, 0)})
                 </span>
               {/each}
@@ -419,8 +442,7 @@
               <div style="min-width: 0;">
                 <a class="forge-machine-name" href={`/machines/${encodeURIComponent(m.id)}`}>{m.displayName}</a>
                 <div class="forge-machine-meta">
-                  {m.hostname} · {m.os}/{m.arch}{#if m.ipAddress}
-                    · {m.ipAddress}{/if}
+                  {m.hostname} · {m.os}/{m.arch}{#if m.ipAddress}{' · '}{m.ipAddress}{/if}
                 </div>
               </div>
               <div class="forge-inline-actions" style="flex-shrink: 0;">

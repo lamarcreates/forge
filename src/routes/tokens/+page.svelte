@@ -53,7 +53,7 @@
   });
 
   $effect(() => {
-    if (typeof document === 'undefined' || subscriptionsData === null) return;
+    if (typeof document === 'undefined' || data.subscriptionsData === null) return;
     let controller: AbortController | null = null;
     let timer: ReturnType<typeof setInterval> | undefined;
 

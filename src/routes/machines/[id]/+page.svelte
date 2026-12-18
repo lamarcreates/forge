@@ -10,6 +10,8 @@
     formatRelativeTime,
     formatTimestamp,
     formatUsd,
+    normalizeFormText,
+    parseOptionalFiniteNumber,
     priorityToLane,
   } from '#lib/client/forge-format';
   import JobDrawer from '#lib/components/forge/JobDrawer.svelte';
@@ -32,7 +34,7 @@
   let editing = $state(false);
   let editDisplayName = $state('');
   let editTags = $state('');
-  let editMaxConcurrency = $state('4');
+  let editMaxConcurrency = $state<string | number | null>('4');
   let savingEdit = $state(false);
   let editError = $state('');
   let editSuccess = $state('');
@@ -40,6 +42,7 @@
   let drainBusy = $state(false);
   let confirmDelete = $state(false);
   let forceDelete = $state(false);
+  let requiresForceDelete = $state(false);
   let deleting = $state(false);
   let deleteError = $state('');
 
@@ -93,13 +96,18 @@
     event.preventDefault();
     editError = '';
     editSuccess = '';
-    const cleanName = editDisplayName.trim();
+    const cleanName = normalizeFormText(editDisplayName);
     if (!cleanName) {
       editError = 'Display name cannot be empty.';
       return;
     }
-    const parsedConcurrency = Number(editMaxConcurrency);
-    if (!Number.isInteger(parsedConcurrency) || parsedConcurrency < 1 || parsedConcurrency > 1024) {
+    const parsedConcurrency = parseOptionalFiniteNumber(editMaxConcurrency);
+    if (
+      parsedConcurrency === null ||
+      !Number.isInteger(parsedConcurrency) ||
+      parsedConcurrency < 1 ||
+      parsedConcurrency > 1024
+    ) {
       editError = 'Max concurrency must be an integer between 1 and 1024.';
       return;
     }
@@ -130,10 +138,11 @@
     drainBusy = true;
     editError = '';
     editSuccess = '';
+    const nextDraining = !machine.draining;
     try {
-      await forgeApi.patchMachine(machine.id, { draining: !machine.draining });
+      await forgeApi.patchMachine(machine.id, { draining: nextDraining });
       await refreshDetail();
-      editSuccess = machine.draining ? 'Machine resumed and accepting jobs.' : 'Machine set to draining mode.';
+      editSuccess = nextDraining ? 'Machine set to draining mode.' : 'Machine resumed and accepting jobs.';
     } catch (err) {
       editError = isForgeApiError(err) ? err.message : 'Unable to toggle draining state.';
     } finally {
@@ -150,8 +159,10 @@
       await goto('/');
     } catch (err) {
       if (isForgeApiError(err) && err.code === 'MACHINE_ONLINE') {
-        forceDelete = true;
+        requiresForceDelete = true;
+        forceDelete = false;
         deleteError = `${err.message} Check "Force delete online machine" below and confirm again.`;
+        void refreshDetail();
       } else {
         deleteError = isForgeApiError(err) ? err.message : 'Unable to delete machine.';
       }
@@ -221,8 +232,7 @@
       </div>
       <h1 class="forge-shell-title">{machine.displayName}</h1>
       <p class="forge-shell-subtitle forge-mono">
-        {machine.hostname}{#if machine.ipAddress}
-          · {machine.ipAddress}{/if} · ID: {machine.id}
+        {machine.hostname}{#if machine.ipAddress}{' · '}{machine.ipAddress}{/if} · ID: {machine.id}
       </p>
     </div>
 
@@ -249,13 +259,71 @@
     <p class="forge-alert error" role="alert">{editError}</p>
   {/if}
 
+  {#if canOperate && editing}
+    <section class="forge-panel" aria-label="Edit machine configuration">
+      <div class="forge-panel-head">
+        <div>
+          <h2 class="forge-panel-title">Edit Machine</h2>
+          <p class="forge-panel-sub">Update display name, concurrency slot capacity, and host routing tags.</p>
+        </div>
+      </div>
+      <form class="forge-form-grid" novalidate onsubmit={saveEdit}>
+        <div class="forge-form-field">
+          <label for="edit-machine-name">Display Name</label>
+          <input id="edit-machine-name" class="forge-input" type="text" bind:value={editDisplayName} required />
+        </div>
+
+        <div class="forge-form-field">
+          <label for="edit-machine-concurrency">Max Concurrency (1–1024)</label>
+          <input
+            id="edit-machine-concurrency"
+            class="forge-input forge-mono"
+            type="number"
+            min="1"
+            max="1024"
+            step="1"
+            bind:value={editMaxConcurrency}
+            required
+          />
+        </div>
+
+        <div class="forge-form-field full">
+          <label for="edit-machine-tags">Tags (comma-separated)</label>
+          <input
+            id="edit-machine-tags"
+            class="forge-input forge-mono"
+            type="text"
+            placeholder="gpu, macos, studio"
+            bind:value={editTags}
+          />
+        </div>
+
+        <div class="forge-form-field full">
+          <div class="forge-inline-actions">
+            <button type="submit" class="forge-btn primary" disabled={savingEdit}>
+              {savingEdit ? 'Saving…' : 'Save Changes'}
+            </button>
+            <button
+              type="button"
+              class="forge-btn"
+              onclick={() => {
+                editing = false;
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </form>
+    </section>
+  {/if}
+
   <section class="forge-kpi-grid" aria-label="Machine metrics">
     <div class="forge-kpi-card">
       <div class="forge-kpi-label">CPU Utilization</div>
       <div class="forge-kpi-value forge-tabular">{formatPercent(machine.cpuPercent, 1)}</div>
       <div class="forge-kpi-hint">
-        {machine.cpuCores} cores{#if machine.cpuModel}
-          · {machine.cpuModel}{/if}
+        {machine.cpuCores} cores{#if machine.cpuModel}{' · '}{machine.cpuModel}{/if}
       </div>
     </div>
 
@@ -389,12 +457,11 @@
       <div class="forge-volume-list">
         {#each detail.volumes as vol (vol.id)}
           <div class="forge-volume-item">
-            <div class="forge-panel-head">
-              <div style="min-width: 0;">
-                <span class="forge-mono" style="font-weight: 600;">{vol.mountPoint}</span>
-                {#if vol.label}
-                  <span class="forge-muted"> ({vol.label})</span>
-                {/if}
+            <div class="forge-panel-head forge-volume-head">
+              <div style="min-width: 0; max-width: 100%;">
+                <div class="forge-mono forge-break-all" style="font-weight: 600;">
+                  {vol.mountPoint}{#if vol.label}{' '}<span class="forge-muted">({vol.label})</span>{/if}
+                </div>
                 <div class="forge-muted forge-mono forge-break-all">
                   {vol.deviceName} · {vol.filesystem}
                 </div>
@@ -515,57 +582,6 @@
         to edit, drain, or delete machines.
       </p>
     {:else}
-      {#if editing}
-        <form class="forge-form-grid" novalidate onsubmit={saveEdit}>
-          <div class="forge-form-field">
-            <label for="edit-machine-name">Display Name</label>
-            <input id="edit-machine-name" class="forge-input" type="text" bind:value={editDisplayName} required />
-          </div>
-
-          <div class="forge-form-field">
-            <label for="edit-machine-concurrency">Max Concurrency (1–1024)</label>
-            <input
-              id="edit-machine-concurrency"
-              class="forge-input forge-mono"
-              type="number"
-              min="1"
-              max="1024"
-              step="1"
-              bind:value={editMaxConcurrency}
-              required
-            />
-          </div>
-
-          <div class="forge-form-field full">
-            <label for="edit-machine-tags">Tags (comma-separated)</label>
-            <input
-              id="edit-machine-tags"
-              class="forge-input forge-mono"
-              type="text"
-              placeholder="gpu, macos, studio"
-              bind:value={editTags}
-            />
-          </div>
-
-          <div class="forge-form-field full">
-            <div class="forge-inline-actions">
-              <button type="submit" class="forge-btn primary" disabled={savingEdit}>
-                {savingEdit ? 'Saving…' : 'Save Changes'}
-              </button>
-              <button
-                type="button"
-                class="forge-btn"
-                onclick={() => {
-                  editing = false;
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </form>
-      {/if}
-
       <div class="forge-list-item">
         <div class="forge-list-main">
           <div class="forge-list-title">Delete Machine</div>
@@ -575,7 +591,7 @@
           {#if deleteError}
             <p class="forge-alert error" role="alert" style="margin-top: 8px;">{deleteError}</p>
           {/if}
-          {#if confirmDelete && machine.isOnline}
+          {#if confirmDelete && (machine.isOnline || requiresForceDelete)}
             <label class="forge-inline-actions" style="margin-top: 8px; font-size: 12.5px; cursor: pointer;">
               <input type="checkbox" bind:checked={forceDelete} />
               <span>Force delete online machine (currently reporting live heartbeats)</span>
@@ -590,6 +606,7 @@
               onclick={() => {
                 confirmDelete = true;
                 forceDelete = false;
+                requiresForceDelete = false;
                 deleteError = '';
               }}
             >
@@ -599,7 +616,7 @@
             <button
               type="button"
               class="forge-btn compact danger"
-              disabled={deleting || (machine.isOnline && !forceDelete)}
+              disabled={deleting || ((machine.isOnline || requiresForceDelete) && !forceDelete)}
               onclick={handleDelete}
             >
               {deleting ? 'Deleting…' : 'Confirm Delete'}
@@ -610,6 +627,7 @@
               onclick={() => {
                 confirmDelete = false;
                 forceDelete = false;
+                requiresForceDelete = false;
                 deleteError = '';
               }}
             >

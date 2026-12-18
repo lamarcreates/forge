@@ -147,8 +147,18 @@ export const priorityToLane = (priority: number): PriorityLane => {
   return 'low';
 };
 
+export const normalizeFormText = (value: string | number | null | undefined): string =>
+  value === null || value === undefined ? '' : String(value).trim();
+
+export const parseOptionalFiniteNumber = (value: string | number | null | undefined): number | null => {
+  const normalized = normalizeFormText(value);
+  if (normalized === '') return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+};
+
 export const datetimeLocalToIso = (localValue: string): string | null => {
-  const trimmed = localValue.trim();
+  const trimmed = normalizeFormText(localValue);
   if (!trimmed) return null;
   const parsed = new Date(trimmed);
   if (!Number.isFinite(parsed.getTime())) return null;
@@ -161,6 +171,17 @@ export const isoToDatetimeLocal = (iso: string | null | undefined): string => {
   if (!Number.isFinite(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+export const resolveEditedResetAt = (
+  currentLocal: string | null | undefined,
+  initialLocal: string | null | undefined,
+): string | null | undefined => {
+  const current = normalizeFormText(currentLocal);
+  const initial = normalizeFormText(initialLocal);
+  if (current === initial) return undefined;
+  if (current === '') return null;
+  return datetimeLocalToIso(current);
 };
 
 export const buildTokensDeviceHref = (deviceId: string): string =>
