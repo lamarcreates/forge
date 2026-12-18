@@ -167,10 +167,16 @@ test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to Colle
 
   const rpcViaHandle = async (
     body: string,
-    options: { cookie?: string; bearer?: string; origin?: string | null; secFetchSite?: string } = {},
+    options: {
+      cookie?: string;
+      bearer?: string;
+      origin?: string | null;
+      secFetchSite?: string;
+      contentType?: string;
+    } = {},
   ) => {
     const headers = new Headers({
-      'content-type': 'application/ndjson',
+      'content-type': options.contentType ?? 'application/ndjson',
     });
     if (options.origin === undefined) headers.set('origin', 'http://127.0.0.1:8787');
     else if (options.origin !== null) headers.set('origin', options.origin);
@@ -242,6 +248,22 @@ test('Forge DB auth isolates unauthenticated and API-key-only POST /rpc to Colle
     expect(crossSiteRpc.status).toBe(403);
     expect(crossSiteRpc.headers.get('cache-control')).toBe('private, no-store');
     expect(await crossSiteRpc.text()).not.toContain('Forge Private Box');
+
+    // Cookie-authenticated POST /rpc with form Content-Type and missing Origin is rejected 403 + private, no-store.
+    for (const contentType of [
+      'application/x-www-form-urlencoded',
+      'multipart/form-data; boundary=----forge',
+      'text/plain; charset=utf-8',
+    ]) {
+      const formRpc = await rpcViaHandle(message('GetDevices'), {
+        cookie: boot.token,
+        origin: null,
+        contentType,
+      });
+      expect(formRpc.status).toBe(403);
+      expect(formRpc.headers.get('cache-control')).toBe('private, no-store');
+      expect(await formRpc.text()).not.toContain('Forge Private Box');
+    }
 
     // Authenticated browser session unlocks dashboard UsageRpc.
     expect(await (await rpcViaHandle(message('GetDevices'), { cookie: boot.token })).text()).toContain(

@@ -46,17 +46,34 @@ export const validSession = async (cookie: string | undefined, passcode: string,
   );
 };
 
+const hasDisallowedRedirectChar = (value: string) => {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code <= 32 || code === 127) return true;
+  }
+  return false;
+};
+
 export const loginDestination = (value: string | null) => {
-  if (
-    !value?.startsWith('/') ||
-    value.startsWith('//') ||
-    value.includes('\\') ||
-    value.split('').some((character) => character.charCodeAt(0) <= 32)
-  )
+  if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\') || hasDisallowedRedirectChar(value))
     return '/';
-  const destination = new URL(value, 'https://dashboard.invalid');
+  let destination: URL;
+  try {
+    destination = new URL(value, 'https://dashboard.invalid');
+  } catch {
+    return '/';
+  }
+  if (
+    destination.origin !== 'https://dashboard.invalid' ||
+    !destination.pathname.startsWith('/') ||
+    destination.pathname.startsWith('//') ||
+    destination.pathname.includes('\\') ||
+    hasDisallowedRedirectChar(destination.pathname)
+  ) {
+    return '/';
+  }
   const normalizedPath = destination.pathname.replace(/\/+$/, '') || '/';
-  return destination.origin === 'https://dashboard.invalid' && !['/login', '/logout', '/setup'].includes(normalizedPath)
+  return !['/login', '/logout', '/setup'].includes(normalizedPath)
     ? destination.pathname + destination.search + destination.hash
     : '/';
 };

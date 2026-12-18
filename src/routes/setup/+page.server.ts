@@ -20,6 +20,17 @@ const readFormField = (data: FormData, name: string): string => {
 
 export const actions: Actions = {
   default: async (event) => {
+    const store = getAuthStore();
+    await store.ensureEnvAdmin();
+    if (store.hasUsers()) {
+      return fail(403, {
+        message: 'Initial setup has already been completed.',
+        username: '',
+        email: '',
+        displayName: '',
+      });
+    }
+
     const data = await event.request.formData();
     const username = readFormField(data, 'username');
     const email = readFormField(data, 'email');
@@ -38,7 +49,6 @@ export const actions: Actions = {
     }
 
     try {
-      const store = getAuthStore();
       const result = await store.bootstrapAdmin(
         {
           username,

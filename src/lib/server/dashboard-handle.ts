@@ -36,6 +36,9 @@ const normalizePathname = (pathname: string): string => {
 const apiError = (status: number, code: string, message: string): Response =>
   json({ error: { code, message } }, { status, headers: noStoreHeaders });
 
+const requestMediaType = (request: Request): string =>
+  request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+
 const enforceCsrf = (
   event: RequestEvent,
   options: { readonly isApiPath: boolean; readonly isRpcPath: boolean; readonly isCookieAuthenticated: boolean },
@@ -52,11 +55,8 @@ const enforceCsrf = (
     if (secFetchSite === 'cross-site') {
       return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
     }
-    if (options.isCookieAuthenticated && origin === null) {
-      const mediaType = event.request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-      if (FORM_CONTENT_TYPES.has(mediaType)) {
-        return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
-      }
+    if (options.isCookieAuthenticated && origin === null && FORM_CONTENT_TYPES.has(requestMediaType(event.request))) {
+      return apiError(403, 'FORBIDDEN', 'Cross-origin requests are not allowed.');
     }
     return null;
   }
@@ -64,7 +64,9 @@ const enforceCsrf = (
   if (options.isRpcPath) {
     if (
       options.isCookieAuthenticated &&
-      ((origin !== null && origin !== event.url.origin) || secFetchSite === 'cross-site')
+      ((origin !== null && origin !== event.url.origin) ||
+        secFetchSite === 'cross-site' ||
+        (origin === null && FORM_CONTENT_TYPES.has(requestMediaType(event.request))))
     ) {
       return new Response('Cross-origin requests are not allowed.', { status: 403, headers: noStoreHeaders });
     }

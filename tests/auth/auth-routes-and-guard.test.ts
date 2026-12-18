@@ -25,6 +25,7 @@ import { DELETE as userDelete, PATCH as userPatch } from '../../src/routes/api/a
 import { GET as keysGet, POST as keysPost } from '../../src/routes/api/keys/+server';
 import { DELETE as keyDelete } from '../../src/routes/api/keys/[id]/+server';
 import { actions as loginPageActions } from '../../src/routes/login/+page.server';
+import { actions as setupPageActions } from '../../src/routes/setup/+page.server';
 
 const tempDirs: string[] = [];
 const originalForgeDataDir = process.env.FORGE_DATA_DIR;
@@ -780,4 +781,52 @@ test('Rate-limited /login form action returns 429 + Retry-After without throwing
   expect((rateLimited.result as { status?: number })?.status).toBe(429);
   expect(rateLimited.headers.get('cache-control')).toBe('private, no-store');
   expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+});
+
+test('POST /setup form action returns 403 immediately after setup completes even on empty or mismatched form input', async () => {
+  const dir = await makeTempDir();
+  process.env.FORGE_DATA_DIR = dir;
+  const store = openAuthStore({ dataDirectory: dir });
+  try {
+    await store.bootstrapAdmin({
+      username: 'setupadmin',
+      email: 'setupadmin@forge.test',
+      password: 'setupadmin-password-123',
+    });
+  } finally {
+    store.close();
+  }
+
+  for (const fields of [
+    new URLSearchParams(),
+    new URLSearchParams({
+      username: 'second',
+      email: 'second@forge.test',
+      password: 'password-123',
+      confirmPassword: 'different-password',
+    }),
+  ]) {
+    const result = await setupPageActions.default({
+      request: new Request('http://127.0.0.1:8787/setup', {
+        method: 'POST',
+        headers: {
+          origin: 'http://127.0.0.1:8787',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: fields,
+      }),
+      url: new URL('http://127.0.0.1:8787/setup'),
+      cookies: {
+        get: () => undefined,
+        set: () => {},
+        delete: () => {},
+      },
+      getClientAddress: () => '127.0.0.1',
+    } as unknown as Parameters<NonNullable<typeof setupPageActions.default>>[0]);
+
+    expect((result as { status?: number; data?: { message?: string } })?.status).toBe(403);
+    expect((result as { data?: { message?: string } })?.data?.message).toBe(
+      'Initial setup has already been completed.',
+    );
+  }
 });
