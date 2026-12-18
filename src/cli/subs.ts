@@ -226,6 +226,14 @@ const add = Command.make(
         new CliFailure({ message: '--secondary-window-seconds and --secondary-limit must be provided together.' }),
       );
     }
+    if (
+      Option.isSome(options.secondaryWindowSeconds) &&
+      (options.secondaryWindowSeconds.value < 1 || options.secondaryWindowSeconds.value > 31_622_400)
+    ) {
+      return yield* Effect.fail(
+        new CliFailure({ message: '--secondary-window-seconds must be between 1 and 31622400.' }),
+      );
+    }
     if (Option.isSome(options.secondaryLimit) && options.secondaryLimit.value <= 0) {
       return yield* Effect.fail(new CliFailure({ message: '--secondary-limit must be a positive number.' }));
     }

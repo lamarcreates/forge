@@ -204,46 +204,51 @@ const start = Command.make(
       return;
     }
 
-    const drain = installDaemonSignalDrain((signal) => {
-      console.error(`Received ${signal}; stopping Forge agent gracefully...`);
-    });
-
-    try {
-      while (!drain.isDraining()) {
-        const tickResult = yield* Effect.tryPromise({
-          try: () => runTick(),
-          catch: (error) => error,
-        }).pipe(
-          Effect.match({
-            onSuccess: (value) => ({ ok: true as const, value }),
-            onFailure: (error) => ({ ok: false as const, error }),
-          }),
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const drain = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            installDaemonSignalDrain((signal) => {
+              console.error(`Received ${signal}; stopping Forge agent gracefully...`);
+            }),
+          ),
+          (handle) => Effect.sync(() => handle.dispose()),
         );
 
-        if (tickResult.ok) {
-          const line = options.json
-            ? `${JSON.stringify(tickResult.value.response)}\n`
-            : `${formatHeartbeatSummary(
-                tickResult.value.response,
-                tickResult.value.payload,
-                tickResult.value.storageCount,
-                tickResult.value.workloadCount,
-              )}\n`;
-          yield* writeStdout(line);
-        } else {
-          const err = tickResult.error;
-          if (err instanceof ForgeCliApiError && (err.status === 401 || err.status === 403)) {
-            return yield* Effect.fail(toCliFailure(err));
-          }
-          console.error(`Heartbeat failed: ${toCliFailure(err).message}`);
-        }
+        while (!drain.isDraining()) {
+          const tickResult = yield* Effect.tryPromise({
+            try: () => runTick(),
+            catch: (error) => error,
+          }).pipe(
+            Effect.match({
+              onSuccess: (value) => ({ ok: true as const, value }),
+              onFailure: (error) => ({ ok: false as const, error }),
+            }),
+          );
 
-        if (drain.isDraining()) break;
-        yield* Effect.promise(() => drain.sleepInterruptible(options.interval * 1000));
-      }
-    } finally {
-      drain.dispose();
-    }
+          if (tickResult.ok) {
+            const line = options.json
+              ? `${JSON.stringify(tickResult.value.response)}\n`
+              : `${formatHeartbeatSummary(
+                  tickResult.value.response,
+                  tickResult.value.payload,
+                  tickResult.value.storageCount,
+                  tickResult.value.workloadCount,
+                )}\n`;
+            yield* writeStdout(line);
+          } else {
+            const err = tickResult.error;
+            if (err instanceof ForgeCliApiError && (err.status === 401 || err.status === 403)) {
+              return yield* Effect.fail(toCliFailure(err));
+            }
+            console.error(`Heartbeat failed: ${toCliFailure(err).message}`);
+          }
+
+          if (drain.isDraining()) break;
+          yield* Effect.promise(() => drain.sleepInterruptible(options.interval * 1000));
+        }
+      }),
+    );
   }),
 ).pipe(Command.withDescription('Collect live host telemetry, storage volumes, and agent workloads for Forge.'));
 

@@ -236,15 +236,12 @@ const start = Command.make(
             }),
           catch: (error) => error,
         }).pipe(
-          Effect.match({
-            onSuccess: (res) => ({ outcome: 'failed' as const, job: res.job }),
-            onFailure: (error) => {
-              if (error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE') {
-                return { outcome: 'stale_lease' as const, job: null };
-              }
-              throw error;
-            },
-          }),
+          Effect.map((res) => ({ outcome: 'failed' as const, job: res.job })),
+          Effect.catch((error) =>
+            error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE'
+              ? Effect.succeed({ outcome: 'stale_lease' as const, job: null })
+              : Effect.fail(error),
+          ),
         );
         return {
           claimed: true,
@@ -295,26 +292,28 @@ const start = Command.make(
         } satisfies WorkerOutcome;
       }
 
-      const timer = setInterval(() => {
-        void sendHeartbeat();
-      }, heartbeatIntervalMs);
-
-      let execResult: { ok: true; value: Record<string, unknown> } | { ok: false; error: WorkerJobError };
-
-      try {
-        execResult = yield* executeSafeBuiltInJob(job, {
-          machineId,
-          workerId,
-          signal: abortController.signal,
-        }).pipe(
-          Effect.match({
-            onSuccess: (value) => ({ ok: true as const, value }),
-            onFailure: (error) => ({ ok: false as const, error }),
-          }),
-        );
-      } finally {
-        clearInterval(timer);
-      }
+      const execResult = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              setInterval(() => {
+                void sendHeartbeat();
+              }, heartbeatIntervalMs),
+            ),
+            (timer) => Effect.sync(() => clearInterval(timer)),
+          );
+          return yield* executeSafeBuiltInJob(job, {
+            machineId,
+            workerId,
+            signal: abortController.signal,
+          }).pipe(
+            Effect.match({
+              onSuccess: (value) => ({ ok: true as const, value }),
+              onFailure: (error) => ({ ok: false as const, error }),
+            }),
+          );
+        }),
+      );
 
       if (leaseLost || abortController.signal.aborted) {
         return {
@@ -340,15 +339,12 @@ const start = Command.make(
             }),
           catch: (error) => error,
         }).pipe(
-          Effect.match({
-            onSuccess: (res) => ({ outcome: 'completed' as const, job: res.job }),
-            onFailure: (error) => {
-              if (error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE') {
-                return { outcome: 'stale_lease' as const, job: null };
-              }
-              throw error;
-            },
-          }),
+          Effect.map((res) => ({ outcome: 'completed' as const, job: res.job })),
+          Effect.catch((error) =>
+            error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE'
+              ? Effect.succeed({ outcome: 'stale_lease' as const, job: null })
+              : Effect.fail(error),
+          ),
         );
         return {
           claimed: true,
@@ -373,15 +369,12 @@ const start = Command.make(
           }),
         catch: (error) => error,
       }).pipe(
-        Effect.match({
-          onSuccess: (res) => ({ outcome: 'failed' as const, job: res.job }),
-          onFailure: (error) => {
-            if (error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE') {
-              return { outcome: 'stale_lease' as const, job: null };
-            }
-            throw error;
-          },
-        }),
+        Effect.map((res) => ({ outcome: 'failed' as const, job: res.job })),
+        Effect.catch((error) =>
+          error instanceof ForgeCliApiError && error.status === 409 && error.code === 'STALE_LEASE'
+            ? Effect.succeed({ outcome: 'stale_lease' as const, job: null })
+            : Effect.fail(error),
+        ),
       );
       return {
         claimed: true,
@@ -444,41 +437,46 @@ const start = Command.make(
       return;
     }
 
-    const drain = installDaemonSignalDrain((signal) => {
-      console.error(`Received ${signal}; draining active job before exiting...`);
-    });
-
-    try {
-      while (!drain.isDraining()) {
-        const cycleResult = yield* runCycle().pipe(
-          Effect.match({
-            onSuccess: (value) => ({ ok: true as const, value }),
-            onFailure: (error) => ({ ok: false as const, error }),
-          }),
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const drain = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            installDaemonSignalDrain((signal) => {
+              console.error(`Received ${signal}; draining active job before exiting...`);
+            }),
+          ),
+          (handle) => Effect.sync(() => handle.dispose()),
         );
 
-        if (cycleResult.ok) {
-          const outcome = cycleResult.value;
-          if (outcome.claimed || outcome.draining) {
-            const line = options.json ? `${JSON.stringify(outcome)}\n` : `${formatWorkerOutcome(outcome)}\n`;
-            yield* writeStdout(line);
-          }
-          // If a job was claimed and we are not draining, immediately poll for the next job.
-          if (outcome.claimed && !drain.isDraining()) continue;
-        } else {
-          const err = cycleResult.error;
-          if (err instanceof ForgeCliApiError && (err.status === 401 || err.status === 403)) {
-            return yield* Effect.fail(toCliFailure(err));
-          }
-          console.error(`Worker poll error: ${toCliFailure(err).message}`);
-        }
+        while (!drain.isDraining()) {
+          const cycleResult = yield* runCycle().pipe(
+            Effect.match({
+              onSuccess: (value) => ({ ok: true as const, value }),
+              onFailure: (error) => ({ ok: false as const, error }),
+            }),
+          );
 
-        if (drain.isDraining()) break;
-        yield* Effect.promise(() => drain.sleepInterruptible(options.interval * 1000));
-      }
-    } finally {
-      drain.dispose();
-    }
+          if (cycleResult.ok) {
+            const outcome = cycleResult.value;
+            if (outcome.claimed || outcome.draining) {
+              const line = options.json ? `${JSON.stringify(outcome)}\n` : `${formatWorkerOutcome(outcome)}\n`;
+              yield* writeStdout(line);
+            }
+            // If a job was claimed and we are not draining, immediately poll for the next job.
+            if (outcome.claimed && !drain.isDraining()) continue;
+          } else {
+            const err = cycleResult.error;
+            if (err instanceof ForgeCliApiError && (err.status === 401 || err.status === 403)) {
+              return yield* Effect.fail(toCliFailure(err));
+            }
+            console.error(`Worker poll error: ${toCliFailure(err).message}`);
+          }
+
+          if (drain.isDraining()) break;
+          yield* Effect.promise(() => drain.sleepInterruptible(options.interval * 1000));
+        }
+      }),
+    );
   }),
 ).pipe(Command.withDescription('Claim and execute allowlisted Forge queue jobs (noop, echo, token-sync).'));
 

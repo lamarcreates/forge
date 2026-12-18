@@ -34,6 +34,9 @@ export const normalizeForgeUrl = (raw: string): string => {
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || !parsed.hostname) {
     throw new CliFailure({ message: 'Use an HTTP or HTTPS Forge server URL without embedded credentials.' });
   }
+  if (parsed.search || parsed.hash) {
+    throw new CliFailure({ message: 'Forge server URL must not include a query string or fragment.' });
+  }
   return parsed.href.replace(/\/+$/, '');
 };
 

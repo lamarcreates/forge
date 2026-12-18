@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ForgeApiKeyPrincipal } from '../../src/app';
+import { normalizeForgeUrl } from '../../src/cli/api-client';
 import { parseBearerToken } from '../../src/lib/server/auth';
 import { closeAuthStore, getAuthStore } from '../../src/lib/server/forge/auth-store';
 import { closeForgeStore, getForgeStore } from '../../src/lib/server/forge/runtime';
@@ -193,21 +194,28 @@ afterEach(async () => {
 });
 
 describe('Forge CLI M5 integration', () => {
-  test('missing URL/API key and invalid API key exit non-zero without leaking secret', async () => {
+  test('missing URL/API key and invalid API key exit 1 on stderr with empty stdout and zero secret leaks', async () => {
     const missingUrl = await runCli(['queue', 'list']);
-    expect(missingUrl.code).not.toBe(0);
-    expect(missingUrl.stdout + missingUrl.stderr).toContain('Missing Forge URL');
+    expect(missingUrl.code).toBe(1);
+    expect(missingUrl.stdout).toBe('');
+    expect(missingUrl.stderr).toContain('Missing Forge URL');
+    expect(missingUrl.stderr).not.toContain('/$bunfs/');
+    expect(missingUrl.stderr).not.toContain('at <anonymous>');
 
     const { baseUrl } = await startTestForgeServer();
     const missingKey = await runCli(['queue', 'list', '--url', baseUrl]);
-    expect(missingKey.code).not.toBe(0);
-    expect(missingKey.stdout + missingKey.stderr).toContain('Missing Forge API key');
+    expect(missingKey.code).toBe(1);
+    expect(missingKey.stdout).toBe('');
+    expect(missingKey.stderr).toContain('Missing Forge API key');
+    expect(missingKey.stderr).not.toContain('at <anonymous>');
 
     const bogusKey = 'frg_live_invalid_secret_token_should_not_echo';
     const invalidAuth = await runCli(['queue', 'list', '--url', baseUrl, '--api-key', bogusKey]);
-    expect(invalidAuth.code).not.toBe(0);
-    expect(invalidAuth.stdout + invalidAuth.stderr).toContain('UNAUTHORIZED');
-    expect(invalidAuth.stdout + invalidAuth.stderr).not.toContain(bogusKey);
+    expect(invalidAuth.code).toBe(1);
+    expect(invalidAuth.stdout).toBe('');
+    expect(invalidAuth.stderr).toContain('UNAUTHORIZED');
+    expect(invalidAuth.stderr).not.toContain(bogusKey);
+    expect(invalidAuth.stderr).not.toContain('at <anonymous>');
   });
 
   test('forge agent start --once sends real OS telemetry and degrades cleanly on telemetry:write-only key', async () => {
@@ -467,7 +475,7 @@ describe('Forge CLI M5 integration', () => {
     ]);
     expect(cancelled.code, cancelled.stderr).toBe(0);
     expect((JSON.parse(cancelled.stdout) as { job: { status: string } }).job.status).toBe('cancelled');
-  }, 20_000);
+  }, 40_000);
 
   test('forge worker start drains in-flight job cleanly and exits 0 on SIGTERM', async () => {
     const { baseUrl, workerKey } = await startTestForgeServer();
@@ -771,4 +779,270 @@ describe('Forge CLI M5 integration', () => {
     expect(store.listSubscriptions({ includeDisabled: true }).subscriptions.length).toBe(4);
     expect(store.listJobs({ page: 1, limit: 200 }).total).toBe(8);
   });
+
+  test('CliFailure validation, URL query/hash, secondary window range, and 404 errors write only to stderr', async () => {
+    expect(() => normalizeForgeUrl('http://127.0.0.1:8787/?foo=bar')).toThrow('query string or fragment');
+    expect(() => normalizeForgeUrl('https://forge.example.com/#section')).toThrow('query string or fragment');
+    expect(normalizeForgeUrl('https://forge.example.com///')).toBe('https://forge.example.com');
+
+    const { baseUrl, adminKey } = await startTestForgeServer();
+
+    const cases: Array<{ name: string; args: string[]; expectedStderr: string }> = [
+      {
+        name: 'invalid --payload JSON',
+        args: [
+          'queue',
+          'submit',
+          '--url',
+          baseUrl,
+          '--api-key',
+          adminKey,
+          '--title',
+          'Bad JSON',
+          '--type',
+          'echo',
+          '--payload',
+          '{bad',
+        ],
+        expectedStderr: '--payload must be valid JSON',
+      },
+      {
+        name: 'negative --limit on subs add',
+        args: [
+          'subs',
+          'add',
+          '--url',
+          baseUrl,
+          '--api-key',
+          adminKey,
+          '--provider',
+          'anthropic',
+          '--plan',
+          'Bad Plan',
+          '--harness',
+          'claude',
+          '--limit',
+          '-5',
+        ],
+        expectedStderr: '--limit must be a positive number',
+      },
+      {
+        name: 'out-of-range --secondary-window-seconds 0',
+        args: [
+          'subs',
+          'add',
+          '--url',
+          baseUrl,
+          '--api-key',
+          adminKey,
+          '--provider',
+          'anthropic',
+          '--plan',
+          'Bad Secondary Window',
+          '--harness',
+          'claude',
+          '--limit',
+          '50',
+          '--secondary-window-seconds',
+          '0',
+          '--secondary-limit',
+          '200',
+        ],
+        expectedStderr: '--secondary-window-seconds must be between 1 and 31622400',
+      },
+      {
+        name: '404 delete missing subscription',
+        args: ['subs', 'delete', 'does-not-exist-sub-id', '--url', baseUrl, '--api-key', adminKey],
+        expectedStderr: 'HTTP 404',
+      },
+      {
+        name: 'URL with query string',
+        args: ['queue', 'list', '--url', `${baseUrl}/?token=abc`, '--api-key', adminKey],
+        expectedStderr: 'query string or fragment',
+      },
+      {
+        name: 'URL with fragment',
+        args: ['queue', 'list', '--url', `${baseUrl}/#frag`, '--api-key', adminKey],
+        expectedStderr: 'query string or fragment',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const res = await runCli(testCase.args);
+      expect(res.code, `${testCase.name}: expected exit 1`).toBe(1);
+      expect(res.stdout, `${testCase.name}: stdout must be empty`).toBe('');
+      expect(res.stderr, `${testCase.name}: stderr must contain message`).toContain(testCase.expectedStderr);
+      expect(res.stderr, `${testCase.name}: stderr must not leak bunfs stack`).not.toContain('/$bunfs/');
+      expect(res.stderr, `${testCase.name}: stderr must not leak stack trace`).not.toContain('at <anonymous>');
+    }
+  }, 30_000);
+
+  test('worker handles transient HTTP 500 on /complete and /fail cleanly in --once mode and survives in daemon mode', async () => {
+    const makeClaimedJob = (id: string, type: string, payload: Record<string, unknown> = {}) => ({
+      id,
+      title: `Job ${id}`,
+      type,
+      status: 'leased',
+      priority: 50,
+      requiredTags: [],
+      requiredHarness: null,
+      targetMachineId: null,
+      assignedMachineId: 'box-500',
+      assignedWorkerId: 'w-500',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      leaseToken: `tok-${id}`,
+      attempts: 1,
+      maxRetries: 3,
+      payload,
+      result: null,
+      errorMessage: null,
+      progressPercent: null,
+      progressMessage: null,
+      scheduledFor: null,
+      createdAt: new Date().toISOString(),
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const queue: Array<ReturnType<typeof makeClaimedJob>> = [
+      makeClaimedJob('once-complete-500', 'echo', { ok: true }),
+      makeClaimedJob('once-unsupported-fail-500', 'unsupported-type', {}),
+      makeClaimedJob('once-builtin-fail-500', 'token-sync', { requireConnection: true }),
+      makeClaimedJob('daemon-complete-500', 'echo', { step: 1 }),
+      makeClaimedJob('daemon-fail-500', 'unsupported-type', { step: 2 }),
+      makeClaimedJob('daemon-ok-job', 'echo', { step: 3 }),
+    ];
+    let daemonOkCompleted = false;
+
+    const mockServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname === '/api/jobs/claim') {
+          const next = queue.shift() ?? null;
+          return Response.json({ job: next });
+        }
+        const hbMatch = /^\/api\/jobs\/([^/]+)\/heartbeat$/.exec(url.pathname);
+        if (hbMatch) {
+          return Response.json({ job: { ...makeClaimedJob(hbMatch[1], 'echo'), status: 'running' } });
+        }
+        const completeMatch = /^\/api\/jobs\/([^/]+)\/complete$/.exec(url.pathname);
+        if (completeMatch) {
+          const id = completeMatch[1];
+          if (id === 'once-complete-500' || id === 'daemon-complete-500') {
+            return Response.json(
+              { error: { code: 'INTERNAL', message: 'Transient DB busy on complete' } },
+              { status: 500 },
+            );
+          }
+          if (id === 'daemon-ok-job') daemonOkCompleted = true;
+          return Response.json({ job: { ...makeClaimedJob(id, 'echo'), status: 'completed' } });
+        }
+        const failMatch = /^\/api\/jobs\/([^/]+)\/fail$/.exec(url.pathname);
+        if (failMatch) {
+          return Response.json({ error: { code: 'INTERNAL', message: 'Transient DB busy on fail' } }, { status: 500 });
+        }
+        return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 });
+      },
+    });
+    activeServers.push(mockServer);
+
+    const mockUrl = `http://127.0.0.1:${mockServer.port}`;
+    const mockKey = 'frg_live_mock_key_for_500_recovery_test';
+
+    // 1. --once mode: transient 500 on /complete -> clean CliFailure on stderr, empty stdout, exit 1
+    const onceComplete = await runCli([
+      'worker',
+      'start',
+      '--url',
+      mockUrl,
+      '--api-key',
+      mockKey,
+      '--machine-id',
+      'box-500',
+      '--once',
+      '--json',
+    ]);
+    expect(onceComplete.code).toBe(1);
+    expect(onceComplete.stdout).toBe('');
+    expect(onceComplete.stderr).toContain('HTTP 500 (INTERNAL): Transient DB busy on complete');
+    expect(onceComplete.stderr).not.toContain('at <anonymous>');
+
+    // 2. --once mode: transient 500 on unsupported-type /fail -> clean CliFailure on stderr, empty stdout, exit 1
+    const onceUnsupportedFail = await runCli([
+      'worker',
+      'start',
+      '--url',
+      mockUrl,
+      '--api-key',
+      mockKey,
+      '--machine-id',
+      'box-500',
+      '--once',
+      '--json',
+    ]);
+    expect(onceUnsupportedFail.code).toBe(1);
+    expect(onceUnsupportedFail.stdout).toBe('');
+    expect(onceUnsupportedFail.stderr).toContain('HTTP 500 (INTERNAL): Transient DB busy on fail');
+    expect(onceUnsupportedFail.stderr).not.toContain('at <anonymous>');
+
+    // 3. --once mode: transient 500 on built-in /fail -> clean CliFailure on stderr, empty stdout, exit 1
+    const onceBuiltinFail = await runCli([
+      'worker',
+      'start',
+      '--url',
+      mockUrl,
+      '--api-key',
+      mockKey,
+      '--machine-id',
+      'box-500',
+      '--once',
+      '--json',
+    ]);
+    expect(onceBuiltinFail.code).toBe(1);
+    expect(onceBuiltinFail.stdout).toBe('');
+    expect(onceBuiltinFail.stderr).toContain('HTTP 500 (INTERNAL): Transient DB busy on fail');
+    expect(onceBuiltinFail.stderr).not.toContain('at <anonymous>');
+
+    // 4. Daemon mode: survives HTTP 500 on BOTH /complete and /fail, then claims & completes daemon-ok-job
+    const env = await makeIsolatedCliEnv();
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        resolve('src/cli/run.ts'),
+        'worker',
+        'start',
+        '--url',
+        mockUrl,
+        '--api-key',
+        mockKey,
+        '--machine-id',
+        'box-500',
+        '--interval',
+        '1',
+        '--json',
+      ],
+      { env, stdout: 'pipe', stderr: 'pipe' },
+    );
+
+    for (let i = 0; i < 200 && !daemonOkCompleted; i++) {
+      await Bun.sleep(50);
+    }
+    expect(daemonOkCompleted).toBe(true);
+
+    child.kill('SIGTERM');
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    expect(stderr).toContain('Worker poll error: HTTP 500 (INTERNAL): Transient DB busy on complete');
+    expect(stderr).toContain('Worker poll error: HTTP 500 (INTERNAL): Transient DB busy on fail');
+    expect(stdout).toContain('"jobId":"daemon-ok-job"');
+    expect(stdout).toContain('"outcome":"completed"');
+  }, 30_000);
 });

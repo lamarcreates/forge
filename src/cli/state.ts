@@ -1,10 +1,15 @@
 import { join, resolve } from 'node:path';
 import { ByteSize, Effect, FileSystem, Schema } from 'effect';
+import { CliError } from 'effect/cli';
 import { configDirectory as deviceConfigDirectory } from '../lib/server/rpc/identity';
 
 export class CliFailure extends Schema.TaggedError<CliFailure>()('CliFailure', {
   message: Schema.String,
-}) {}
+}) {
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
 
 export const Connection = Schema.Struct({
   url: Schema.String,
