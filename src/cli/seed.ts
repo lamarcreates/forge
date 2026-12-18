@@ -28,6 +28,42 @@ import { CliFailure } from './state';
 
 const GiB = 1024 ** 3;
 const TiB = 1024 ** 4;
+const SEED_JOB_PAGE_LIMIT = 200;
+const MAX_SEED_EXISTING_PAGES = 25;
+const MAX_SEED_QUEUED_SCAN_PAGES = 10;
+const CRITICAL_PRIORITY_THRESHOLD = 80;
+
+const fetchPaginatedJobs = async (params: {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly query: string;
+  readonly maxPages: number;
+  readonly failFastOnExceed?: boolean;
+}): Promise<{ readonly jobs: ForgeJob[]; readonly truncated: boolean }> => {
+  const jobsById = new Map<string, ForgeJob>();
+  for (let page = 1; page <= params.maxPages; page++) {
+    const res = await forgeFetch<ForgeJobListResponse>({
+      baseUrl: params.baseUrl,
+      apiKey: params.apiKey,
+      path: `/api/jobs?${params.query}&limit=${SEED_JOB_PAGE_LIMIT}&page=${page}`,
+      method: 'GET',
+    });
+    const prevSize = jobsById.size;
+    for (const job of res.jobs) {
+      jobsById.set(job.id, job);
+    }
+    if (jobsById.size >= res.total) {
+      return { jobs: [...jobsById.values()], truncated: false };
+    }
+    if (res.jobs.length === 0 || jobsById.size === prevSize) {
+      return { jobs: [...jobsById.values()], truncated: true };
+    }
+    if (params.failFastOnExceed && res.total > params.maxPages * SEED_JOB_PAGE_LIMIT) {
+      return { jobs: [...jobsById.values()], truncated: true };
+    }
+  }
+  return { jobs: [...jobsById.values()], truncated: true };
+};
 
 interface SeedMachineBlueprint {
   base: Omit<MachineHeartbeatInput, 'cpuPercent' | 'memoryUsedBytes' | 'loadAvg' | 'storage' | 'workloads'>;
@@ -541,17 +577,18 @@ export const seed = Command.make(
 
         // 2. Seed distributed queue jobs idempotently through real HTTP endpoints.
         const [existingJobsRes, queuedJobsRes] = await Promise.all([
-          forgeFetch<ForgeJobListResponse>({
+          fetchPaginatedJobs({
             baseUrl,
             apiKey,
-            path: '/api/jobs?limit=200',
-            method: 'GET',
+            query: 'q=%5Bseed%5D',
+            maxPages: MAX_SEED_EXISTING_PAGES,
           }),
-          forgeFetch<ForgeJobListResponse>({
+          fetchPaginatedJobs({
             baseUrl,
             apiKey,
-            path: '/api/jobs?status=queued&limit=200',
-            method: 'GET',
+            query: 'status=queued&priority=critical',
+            maxPages: MAX_SEED_QUEUED_SCAN_PAGES,
+            failFastOnExceed: true,
           }),
         ]);
         const existingTitles = new Set(existingJobsRes.jobs.map((job) => job.title));
@@ -581,6 +618,8 @@ export const seed = Command.make(
         };
 
         const hasCompetingQueuedJob = (machineId: string, priority: number): boolean =>
+          queuedJobsRes.truncated ||
+          priority < CRITICAL_PRIORITY_THRESHOLD ||
           queuedJobsRes.jobs.some(
             (job) =>
               !job.title.startsWith('[seed]') && job.priority >= priority && isJobEligibleForMachine(job, machineId),

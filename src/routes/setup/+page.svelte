@@ -56,8 +56,12 @@
       }
       clientError = '';
       submitting = true;
-      return async ({ update }) => {
+      return async ({ result, update }) => {
         submitting = false;
+        if (result.type === 'error') {
+          clientError = 'Network error. Please try again.';
+          return;
+        }
         await update();
       };
     }}

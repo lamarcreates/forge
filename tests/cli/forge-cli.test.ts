@@ -1330,4 +1330,61 @@ describe('Forge CLI M5 integration', () => {
     expect(after.assignedMachineId).toBeNull();
     expect(after.assignedWorkerId).toBeNull();
   }, 30_000);
+
+  test('forge seed paginates beyond 200 queued jobs to protect user jobs and preserve idempotency (U5-REM)', async () => {
+    const { baseUrl, adminKey } = await startTestForgeServer();
+    const store = getForgeStore();
+
+    for (let i = 0; i < 200; i++) {
+      store.enqueueJob(
+        {
+          title: `Unrelated Priority-100 Job #${i + 1}`,
+          type: 'noop',
+          priority: 100,
+          requiredTags: ['unrelated-only'],
+          payload: { index: i + 1 },
+          maxRetries: 1,
+        },
+        'user:operator',
+      );
+    }
+
+    const victimJob = store.enqueueJob(
+      {
+        title: 'Eligible Priority-99 User Job Past Page 1',
+        type: 'noop',
+        priority: 99,
+        requiredTags: [],
+        targetMachineId: null,
+        payload: { critical: true },
+        maxRetries: 1,
+      },
+      'user:operator',
+    );
+
+    const first = await runCli(['seed', '--url', baseUrl, '--api-key', adminKey, '--json']);
+    expect(first.code, first.stderr).toBe(0);
+    const firstSummary = JSON.parse(first.stdout) as { jobsCreated: number; jobsSkipped: number };
+    expect(firstSummary.jobsCreated).toBe(8);
+    expect(firstSummary.jobsSkipped).toBe(0);
+
+    const victimAfterFirst = store.getJobDetail(victimJob.id).job;
+    expect(victimAfterFirst.status).toBe('queued');
+    expect(victimAfterFirst.attempts).toBe(0);
+    expect(victimAfterFirst.assignedMachineId).toBeNull();
+    expect(victimAfterFirst.assignedWorkerId).toBeNull();
+
+    const second = await runCli(['seed', '--url', baseUrl, '--api-key', adminKey, '--json']);
+    expect(second.code, second.stderr).toBe(0);
+    const secondSummary = JSON.parse(second.stdout) as { jobsCreated: number; jobsSkipped: number };
+    expect(secondSummary.jobsCreated).toBe(0);
+    expect(secondSummary.jobsSkipped).toBe(8);
+
+    const victimAfterSecond = store.getJobDetail(victimJob.id).job;
+    expect(victimAfterSecond.status).toBe('queued');
+    expect(victimAfterSecond.attempts).toBe(0);
+    expect(victimAfterSecond.assignedMachineId).toBeNull();
+    expect(victimAfterSecond.assignedWorkerId).toBeNull();
+    expect(store.listJobs({ page: 1, limit: 200 }).total).toBe(209);
+  }, 30_000);
 });
