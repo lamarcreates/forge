@@ -5,6 +5,7 @@
     formatResetCountdown,
     formatUsd,
     providerSeriesColor,
+    worstSubscriptionStatus,
   } from '#lib/client/forge-format';
   import type { SubscriptionSummary, SubscriptionView, SubscriptionWindowView } from '#lib/shared/forge';
   import MeterBar from './MeterBar.svelte';
@@ -64,24 +65,6 @@
 
   const windowSourceLabel = (win: SubscriptionWindowView): string =>
     win.source === 'override' ? 'Live snapshot' : 'Token events';
-
-  const statusSeverity = (status: SubscriptionWindowView['status']): number => {
-    switch (status) {
-      case 'exhausted':
-        return 3;
-      case 'critical':
-        return 2;
-      case 'warning':
-        return 1;
-      case 'healthy':
-        return 0;
-    }
-  };
-
-  const worstSubscriptionStatus = (sub: SubscriptionView): SubscriptionWindowView['status'] =>
-    sub.secondaryWindow && statusSeverity(sub.secondaryWindow.status) > statusSeverity(sub.primaryWindow.status)
-      ? sub.secondaryWindow.status
-      : sub.primaryWindow.status;
 </script>
 
 <div class="forge-panel">

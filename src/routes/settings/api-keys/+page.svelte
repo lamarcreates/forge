@@ -347,7 +347,7 @@
               </span>
             </div>
 
-            {#if !item.revokedAt}
+            {#if canCreate && !item.revokedAt}
               <div class="forge-inline-actions">
                 {#if confirmRevokeId === item.id}
                   <button

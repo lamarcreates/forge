@@ -500,7 +500,15 @@
             <div class="forge-list-item">
               <div class="forge-list-main">
                 <div class="forge-list-title-row">
-                  <span class="forge-list-title">{wl.title}</span>
+                  <button
+                    type="button"
+                    class="forge-list-title forge-title-btn"
+                    onclick={() => {
+                      selectedWorkload = wl;
+                    }}
+                  >
+                    {wl.title}
+                  </button>
                   <StatusBadge status={wl.status} />
                   {#if wl.harness}
                     <span class="forge-chip">{wl.harness}</span>
@@ -542,7 +550,15 @@
             <div class="forge-list-item">
               <div class="forge-list-main">
                 <div class="forge-list-title-row">
-                  <span class="forge-list-title">{job.title}</span>
+                  <button
+                    type="button"
+                    class="forge-list-title forge-title-btn"
+                    onclick={() => {
+                      selectedJobId = job.id;
+                    }}
+                  >
+                    {job.title}
+                  </button>
                   <StatusBadge status={job.status} />
                   <StatusBadge status={priorityToLane(job.priority)} label={`P${job.priority}`} variant="priority" />
                 </div>

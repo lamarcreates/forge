@@ -32,6 +32,7 @@ import {
   serializeStorageFilters,
   SUBSCRIPTION_PRESETS,
   thresholdTone,
+  worstSubscriptionStatus,
 } from '../../src/lib/client/forge-format';
 import { validateSubscriptionCreateBody } from '../../src/lib/server/forge/validation';
 import { safeWebUrl, type MachineMetricsSample, type QueueThroughputBucket } from '../../src/lib/shared/forge';
@@ -91,6 +92,71 @@ describe('forge-format helpers', () => {
     expect(thresholdTone(92)).toBe('critical');
     expect(providerSeriesColor('anthropic', 'claude')).toBe('var(--series-claude)');
     expect(providerSeriesColor('unknown', 'cursor')).toBe('var(--series-cursor)');
+  });
+
+  test('computes worstSubscriptionStatus across single-window and dual-window combinations', () => {
+    expect(worstSubscriptionStatus({ primaryWindow: { status: 'healthy' } })).toBe('healthy');
+    expect(worstSubscriptionStatus({ primaryWindow: { status: 'warning' } })).toBe('warning');
+    expect(worstSubscriptionStatus({ primaryWindow: { status: 'critical' } })).toBe('critical');
+    expect(worstSubscriptionStatus({ primaryWindow: { status: 'exhausted' } })).toBe('exhausted');
+    expect(worstSubscriptionStatus({ primaryWindow: { status: 'healthy' }, secondaryWindow: undefined })).toBe(
+      'healthy',
+    );
+
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'healthy' },
+        secondaryWindow: { status: 'healthy' },
+      }),
+    ).toBe('healthy');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'healthy' },
+        secondaryWindow: { status: 'warning' },
+      }),
+    ).toBe('warning');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'warning' },
+        secondaryWindow: { status: 'healthy' },
+      }),
+    ).toBe('warning');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'warning' },
+        secondaryWindow: { status: 'critical' },
+      }),
+    ).toBe('critical');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'critical' },
+        secondaryWindow: { status: 'warning' },
+      }),
+    ).toBe('critical');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'healthy' },
+        secondaryWindow: { status: 'exhausted' },
+      }),
+    ).toBe('exhausted');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'exhausted' },
+        secondaryWindow: { status: 'healthy' },
+      }),
+    ).toBe('exhausted');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'critical' },
+        secondaryWindow: { status: 'exhausted' },
+      }),
+    ).toBe('exhausted');
+    expect(
+      worstSubscriptionStatus({
+        primaryWindow: { status: 'exhausted' },
+        secondaryWindow: { status: 'critical' },
+      }),
+    ).toBe('exhausted');
   });
 
   test('converts datetime-local values to ISO-8601 UTC and builds /tokens deep links', () => {

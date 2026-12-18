@@ -361,7 +361,15 @@
             {#each workloadsData.workloads as wl (wl.id)}
               <tr>
                 <td style="min-width: 200px;">
-                  <div class="forge-list-title">{wl.title}</div>
+                  <button
+                    type="button"
+                    class="forge-list-title forge-title-btn"
+                    onclick={() => {
+                      selectedWorkload = wl;
+                    }}
+                  >
+                    {wl.title}
+                  </button>
                   {#if wl.project || wl.progressMessage}
                     <div class="forge-muted">
                       {#if wl.project}<span class="forge-mono">{wl.project}</span

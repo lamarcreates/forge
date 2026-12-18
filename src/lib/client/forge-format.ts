@@ -9,6 +9,7 @@ import {
   type MachineHistoryWindow,
   type QueueStatsWindow,
   type SubscriptionBillingCycle,
+  type SubscriptionHealthStatus,
   type SubscriptionQuotaUnit,
   type WorkloadSort,
   type WorkloadStatus,
@@ -212,6 +213,22 @@ export const thresholdTone = (percent: number, warn = 75, crit = 90): 'healthy' 
   if (percent >= warn) return 'warning';
   return 'healthy';
 };
+
+const SUBSCRIPTION_STATUS_SEVERITY: Record<SubscriptionHealthStatus, number> = {
+  healthy: 0,
+  warning: 1,
+  critical: 2,
+  exhausted: 3,
+};
+
+export const worstSubscriptionStatus = (sub: {
+  readonly primaryWindow: { readonly status: SubscriptionHealthStatus };
+  readonly secondaryWindow?: { readonly status: SubscriptionHealthStatus } | undefined;
+}): SubscriptionHealthStatus =>
+  sub.secondaryWindow &&
+  SUBSCRIPTION_STATUS_SEVERITY[sub.secondaryWindow.status] > SUBSCRIPTION_STATUS_SEVERITY[sub.primaryWindow.status]
+    ? sub.secondaryWindow.status
+    : sub.primaryWindow.status;
 
 export interface SubscriptionPreset {
   readonly key: string;

@@ -64,6 +64,16 @@
     statusFilter !== 'all' || priorityFilter !== 'all' || machineFilter !== '' || searchQuery.trim() !== '',
   );
   const drainingMachineIds = $derived(new Set(machines.filter((m) => m.draining).map((m) => m.id)));
+  const machineNamesById = $derived.by(() => {
+    const names = new Map<string, string>();
+    for (const m of stats.machines) {
+      names.set(m.machineId, m.displayName);
+    }
+    for (const m of machines) {
+      names.set(m.id, m.displayName);
+    }
+    return names;
+  });
 
   let activeController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -569,7 +579,9 @@
             {#each jobsData.jobs as job (job.id)}
               <tr>
                 <td style="min-width: 210px;">
-                  <div class="forge-list-title">{job.title}</div>
+                  <button type="button" class="forge-list-title forge-title-btn" onclick={() => openJobDrawer(job.id)}>
+                    {job.title}
+                  </button>
                   <div class="forge-muted forge-mono">
                     {job.type}{#if job.requiredHarness}{' · '}{job.requiredHarness}{/if}
                   </div>
@@ -591,10 +603,12 @@
                       style="font-size: 13px;"
                       href={`/machines/${encodeURIComponent(job.assignedMachineId)}`}
                     >
-                      {job.assignedMachineId}
+                      {machineNamesById.get(job.assignedMachineId) ?? job.assignedMachineId}
                     </a>
                   {:else if job.targetMachineId}
-                    <span class="forge-muted forge-mono">target: {job.targetMachineId}</span>
+                    <span class="forge-muted forge-mono"
+                      >target: {machineNamesById.get(job.targetMachineId) ?? job.targetMachineId}</span
+                    >
                   {:else}
                     <span class="forge-muted">Any eligible</span>
                   {/if}

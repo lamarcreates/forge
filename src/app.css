@@ -2745,6 +2745,25 @@ html:has(.settings) {
   min-width: 0;
   max-width: 100%;
 }
+.forge-title-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.forge-title-btn:hover,
+.forge-title-btn:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .forge-list-title {
   font-weight: 600;
   font-size: 14px;

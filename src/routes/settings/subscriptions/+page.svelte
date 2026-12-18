@@ -12,6 +12,7 @@
     providerSeriesColor,
     resolveEditedResetAt,
     SUBSCRIPTION_PRESETS,
+    worstSubscriptionStatus,
     type SubscriptionPreset,
   } from '#lib/client/forge-format';
   import MeterBar from '#lib/components/forge/MeterBar.svelte';
@@ -754,7 +755,7 @@
               <div class="forge-sub-title-block">
                 <div class="forge-inline-actions">
                   <span class="forge-sub-plan">{sub.planName}</span>
-                  <StatusBadge status={sub.primaryWindow.status} dot />
+                  <StatusBadge status={worstSubscriptionStatus(sub)} dot />
                   {#if !sub.enabled}
                     <StatusBadge status="neutral" label="disabled" />
                   {/if}

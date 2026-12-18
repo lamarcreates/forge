@@ -79,9 +79,20 @@
 
           <div bind:this={themeEl} class="forge-theme-host">
             <div class="theme-toggle segmented" aria-label="Color theme">
-              <button type="button" aria-label="System theme" aria-pressed="false" title="System theme">S</button>
-              <button type="button" aria-label="Light theme" aria-pressed="false" title="Light theme">L</button>
-              <button type="button" class="active" aria-label="Dark theme" aria-pressed="true" title="Dark theme">
+              <button type="button" aria-label="System theme" aria-pressed="false" title="System theme" disabled>
+                S
+              </button>
+              <button type="button" aria-label="Light theme" aria-pressed="false" title="Light theme" disabled>
+                L
+              </button>
+              <button
+                type="button"
+                class="active"
+                aria-label="Dark theme"
+                aria-pressed="true"
+                title="Dark theme"
+                disabled
+              >
                 D
               </button>
             </div>
