@@ -1,4 +1,4 @@
-import { handleHubRequest } from '#hub';
+import { handleHealthRequest } from '#hub';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = (event) => handleHubRequest(event);
+export const GET: RequestHandler = (event) => handleHealthRequest(event);

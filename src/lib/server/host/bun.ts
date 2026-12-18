@@ -2,6 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { FORGE_DASHBOARD_PASSCODE, TOKEN_TRACKER_DASHBOARD_PASSCODE } from '$app/env/private';
 import type { ForgeAuthProvider } from '../dashboard-handle';
 import { getAuthStore } from '../forge/auth-store';
+import { handleForgeHealthRequest } from '../forge/runtime';
 
 export const dashboardPasscode = (_event: RequestEvent) =>
   FORGE_DASHBOARD_PASSCODE ?? TOKEN_TRACKER_DASHBOARD_PASSCODE ?? null;
@@ -21,6 +22,8 @@ export const handleHubRequest = async ({ request, locals }: RequestEvent) => {
   const { handleRpcRequest } = await import('../rpc/server');
   return handleRpcRequest(request, !locals.dashboardAuthenticated);
 };
+
+export const handleHealthRequest = (event: RequestEvent) => handleForgeHealthRequest(event);
 
 // Seed an optional FORGE_ADMIN_* user idempotently on startup without starting
 // the heavy accounting hub unless a trace source is configured.

@@ -24,6 +24,8 @@ export const handleHubRequest = async ({
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 };
 
+export const handleHealthRequest = handleHubRequest;
+
 // The Hub Worker starts its Durable Object on demand.
 export const startHub = async () => {};
 

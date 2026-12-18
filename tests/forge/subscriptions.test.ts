@@ -1,0 +1,316 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { Effect, ManagedRuntime } from 'effect';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { closeForgeStore, openForgeStore } from '../../src/lib/server/forge/runtime';
+import { ForgeStoreError } from '../../src/lib/server/forge/validation';
+import { UsageStore } from '../../src/lib/server/rpc/store';
+import { usageStoreLayer } from '../../src/lib/server/rpc/server';
+
+const tempDirs: string[] = [];
+
+const makeTempDir = async (): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-m3-subs-'));
+  tempDirs.push(dir);
+  return dir;
+};
+
+afterEach(async () => {
+  closeForgeStore();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Forge T3-style Subscription Usage & Quotas (F35)', () => {
+  test('CRUD, dual windows, zero-price valueRatio, health thresholds & 404 handling', async () => {
+    const dir = await makeTempDir();
+    const store = openForgeStore({ dataDirectory: dir });
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+      expect(store.listSubscriptions({}, nowMs).subscriptions).toEqual([]);
+
+      // Create free/zero-price plan with override exceeding limit (>100% -> exhausted, percentRemaining clamped to 0)
+      const freePlan = store.createSubscription(
+        {
+          provider: 'google',
+          planName: 'Antigravity Free',
+          harness: 'antigravity',
+          billingCycle: 'rolling_24h',
+          quotaUnit: 'requests',
+          quotaLimit: 100,
+          monthlyPriceUsd: 0,
+          overrideUsed: 125,
+          secondaryWindowLabel: 'Weekly Cap',
+          secondaryWindowSeconds: 604_800,
+          secondaryQuotaLimit: 500,
+          secondaryOverrideUsed: 400, // 80% -> warning
+        },
+        nowMs,
+      );
+
+      expect(freePlan.valueRatio).toBeNull(); // Zero-price safe (never Infinity/NaN)
+      expect(freePlan.primaryWindow.source).toBe('override');
+      expect(freePlan.primaryWindow.used).toBe(125);
+      expect(freePlan.primaryWindow.remaining).toBe(0);
+      expect(freePlan.primaryWindow.percentUsed).toBe(125);
+      expect(freePlan.primaryWindow.percentRemaining).toBe(0);
+      expect(freePlan.primaryWindow.status).toBe('exhausted');
+      expect(freePlan.secondaryWindow).toBeDefined();
+      expect(freePlan.secondaryWindow!.label).toBe('Weekly Cap');
+      expect(freePlan.secondaryWindow!.percentUsed).toBe(80);
+      expect(freePlan.secondaryWindow!.percentRemaining).toBe(20);
+      expect(freePlan.secondaryWindow!.status).toBe('warning');
+
+      // Patch to warning/critical boundaries
+      const patchedCritical = store.updateSubscription(
+        freePlan.id,
+        { overrideUsed: 90, secondaryOverrideUsed: 50 },
+        nowMs + 1000,
+      );
+      expect(patchedCritical.primaryWindow.percentUsed).toBe(90);
+      expect(patchedCritical.primaryWindow.status).toBe('critical');
+
+      const patchedWarning = store.updateSubscription(freePlan.id, { overrideUsed: 75 }, nowMs + 2000);
+      expect(patchedWarning.primaryWindow.percentUsed).toBe(75);
+      expect(patchedWarning.primaryWindow.status).toBe('warning');
+
+      const patchedHealthy = store.updateSubscription(freePlan.id, { overrideUsed: 74 }, nowMs + 3000);
+      expect(patchedHealthy.primaryWindow.percentUsed).toBe(74);
+      expect(patchedHealthy.primaryWindow.status).toBe('healthy');
+
+      // Disable plan -> hidden unless includeDisabled=true
+      store.updateSubscription(freePlan.id, { enabled: false }, nowMs + 4000);
+      expect(store.listSubscriptions({}, nowMs + 4000).subscriptions).toHaveLength(0);
+      expect(store.listSubscriptions({ includeDisabled: true }, nowMs + 4000).subscriptions).toHaveLength(1);
+
+      // Delete & 404 on second delete
+      expect(store.deleteSubscription(freePlan.id)).toEqual({ deleted: true });
+      let missingErr: unknown;
+      try {
+        store.deleteSubscription(freePlan.id);
+      } catch (err) {
+        missingErr = err;
+      }
+      expect(missingErr).toBeInstanceOf(ForgeStoreError);
+      expect((missingErr as ForgeStoreError).status).toBe(404);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('live deduplicated usage_events aggregation, override freshness fallback, rollover & apiEquivalentUsd', async () => {
+    const dir = await makeTempDir();
+    const forgeStore = openForgeStore({ dataDirectory: dir });
+    const rpcRuntime = ManagedRuntime.make(usageStoreLayer({ dataDirectory: dir, pairingSecret: 'test-subs-pairing' }));
+    try {
+      const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
+
+      // Seed usage_events on TWO devices with a duplicated event ID (different tokenTotal) + unique event
+      await rpcRuntime.runPromise(
+        Effect.gen(function* () {
+          const usageStore = yield* UsageStore;
+          const d1 = yield* usageStore.registerDevice('test-subs-pairing', {
+            id: 'dev-a',
+            name: 'Laptop',
+            platform: 'darwin',
+            collectorVersion: '0.4.1',
+          });
+          const d2 = yield* usageStore.registerDevice('test-subs-pairing', {
+            id: 'dev-b',
+            name: 'Desktop',
+            platform: 'linux',
+            collectorVersion: '0.4.1',
+          });
+
+          // Duplicate (claude, evt-dup): dev-b has larger tokenTotal and costUsd -> must win dedup!
+          yield* usageStore.syncUsage(d1.device.id, d1.token, {
+            device: { id: 'dev-a', name: 'Laptop', platform: 'darwin', collectorVersion: '0.4.1' },
+            events: [
+              {
+                id: 'evt-dup',
+                timestamp: new Date(nowMs - 3600_000).toISOString(),
+                harness: 'claude',
+                model: 'claude-sonnet-4-6',
+                project: '/work',
+                repository: null,
+                sessionId: 's1',
+                inputTokens: 1000,
+                outputTokens: 500,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                costUsd: 10,
+                costKnown: true,
+              },
+              {
+                id: 'evt-old',
+                timestamp: new Date(nowMs - 10 * 3600_000).toISOString(), // outside 5h window, inside 30d apiEquivalent
+                harness: 'claude',
+                model: 'claude-sonnet-4-6',
+                project: '/work',
+                repository: null,
+                sessionId: 's0',
+                inputTokens: 2000,
+                outputTokens: 1000,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                costUsd: 15,
+                costKnown: true,
+              },
+            ],
+            sources: [],
+            pricingUpdatedAt: '',
+          });
+
+          yield* usageStore.syncUsage(d2.device.id, d2.token, {
+            device: { id: 'dev-b', name: 'Desktop', platform: 'linux', collectorVersion: '0.4.1' },
+            events: [
+              {
+                id: 'evt-dup',
+                timestamp: new Date(nowMs - 3600_000).toISOString(),
+                harness: 'claude',
+                model: 'claude-sonnet-4-6',
+                project: '/work',
+                repository: null,
+                sessionId: 's1',
+                inputTokens: 5000,
+                outputTokens: 2000,
+                cacheReadTokens: 1000,
+                cacheWriteTokens: 500,
+                reasoningTokens: 100,
+                costUsd: 25,
+                costKnown: true,
+              },
+              {
+                id: 'evt-2',
+                timestamp: new Date(nowMs - 1800_000).toISOString(),
+                harness: 'claude',
+                model: 'claude-opus-4-6',
+                project: '/work',
+                repository: null,
+                sessionId: 's2',
+                inputTokens: 1000,
+                outputTokens: 500,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                costUsd: 15,
+                costKnown: true,
+              },
+            ],
+            sources: [],
+            pricingUpdatedAt: '',
+          });
+        }),
+      );
+
+      // Subscription backed by live usage_events (rolling_5h, $50 limit, $20/mo price)
+      const claudeSub = forgeStore.createSubscription(
+        {
+          provider: 'anthropic',
+          planName: 'Claude Max',
+          harness: 'claude',
+          billingCycle: 'rolling_5h',
+          quotaUnit: 'usd',
+          quotaLimit: 50,
+          monthlyPriceUsd: 20,
+          secondaryWindowLabel: 'Weekly Limit',
+          secondaryWindowSeconds: 604_800,
+          secondaryQuotaLimit: 100,
+        },
+        nowMs,
+      );
+
+      // Primary 5h window: evt-dup ($25 after dedup) + evt-2 ($15) = $40 (evt-old excluded from 5h)
+      expect(claudeSub.primaryWindow.source).toBe('usage_events');
+      expect(claudeSub.primaryWindow.used).toBe(40);
+      expect(claudeSub.primaryWindow.remaining).toBe(10);
+      expect(claudeSub.primaryWindow.percentUsed).toBe(80);
+      expect(claudeSub.primaryWindow.percentRemaining).toBe(20);
+      expect(claudeSub.primaryWindow.status).toBe('warning');
+
+      // Secondary weekly window includes evt-old ($15) + $40 = $55
+      expect(claudeSub.secondaryWindow!.source).toBe('usage_events');
+      expect(claudeSub.secondaryWindow!.used).toBe(55);
+      expect(claudeSub.secondaryWindow!.status).toBe('healthy');
+
+      // 30d apiEquivalentUsd = $55, monthlyPriceUsd = $20 -> valueRatio = 2.75
+      expect(claudeSub.apiEquivalentUsd).toBe(55);
+      expect(claudeSub.valueRatio).toBe(2.75);
+
+      // Push fresh override snapshot via /api/agent/subscriptions -> takes precedence
+      const upserted = forgeStore.upsertSubscriptionSnapshots(
+        [
+          {
+            provider: 'anthropic',
+            harness: 'claude',
+            primaryUsed: 47.5,
+            primaryResetAt: new Date(nowMs + 7200_000).toISOString(),
+            secondaryUsed: 70,
+          },
+          {
+            provider: 'openai',
+            harness: 'codex',
+            planName: 'ChatGPT Pro',
+            primaryUsed: 35,
+          },
+        ],
+        nowMs,
+      );
+      expect(upserted.updatedCount).toBe(2);
+      const refreshedClaude = upserted.subscriptions.find((s) => s.id === claudeSub.id)!;
+      expect(refreshedClaude.primaryWindow.source).toBe('override');
+      expect(refreshedClaude.primaryWindow.used).toBe(47.5);
+      expect(refreshedClaude.primaryWindow.percentUsed).toBe(95);
+      expect(refreshedClaude.primaryWindow.status).toBe('critical');
+      expect(refreshedClaude.primaryWindow.resetsInSeconds).toBe(7200);
+
+      // Advance 6 hours past resetAt -> resetAt rolls forward AND override becomes stale -> falls back to usage_events
+      const futureMs = nowMs + 6 * 3600_000;
+      const listFuture = forgeStore.listSubscriptions({ harness: 'claude' }, futureMs);
+      const futureClaude = listFuture.subscriptions[0]!;
+      expect(futureClaude.primaryWindow.source).toBe('usage_events');
+      expect(Date.parse(futureClaude.primaryWindow.resetAt)).toBeGreaterThan(futureMs);
+      expect(futureClaude.primaryWindow.resetsInSeconds).toBeGreaterThan(0);
+
+      // Verify weekly & monthly rollover math
+      const weeklySub = forgeStore.createSubscription(
+        {
+          provider: 'cursor',
+          planName: 'Cursor Pro',
+          harness: 'cursor',
+          billingCycle: 'weekly',
+          quotaUnit: 'requests',
+          quotaLimit: 500,
+          monthlyPriceUsd: 20,
+        },
+        nowMs,
+      );
+      expect(weeklySub.primaryWindow.label).toBe('Weekly');
+      expect(weeklySub.primaryWindow.resetsInSeconds).toBeGreaterThan(0);
+      expect(weeklySub.primaryWindow.resetsInSeconds).toBeLessThanOrEqual(7 * 86_400);
+
+      const monthlySub = forgeStore.createSubscription(
+        {
+          provider: 'xai',
+          planName: 'Grok Build',
+          harness: 'grok',
+          billingCycle: 'monthly',
+          quotaUnit: 'tokens',
+          quotaLimit: 1_000_000,
+          monthlyPriceUsd: 30,
+        },
+        nowMs,
+      );
+      expect(monthlySub.primaryWindow.label).toBe('Monthly');
+      expect(monthlySub.primaryWindow.resetAt).toBe('2027-01-01T00:00:00.000Z');
+    } finally {
+      await rpcRuntime.dispose();
+      forgeStore.close();
+    }
+  });
+});
